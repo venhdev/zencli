@@ -366,7 +366,11 @@ zen sync                    # Git pull dotfiles repository & re-apply configurat
   opene /var/log
   ```
 - **`gete`**: Retrieve path from active Windows File Explorer window and print or navigate to it.
-- **`wcp <src> <dst>`**: Fast file copy between Linux and Windows filesystems.
+- **`wcp <src> <dst>`**: Fast file copy between Linux and Windows filesystems. Validates both paths before copying, so typos fail loudly instead of writing to the wrong place:
+  ```bash
+  wcp report.xlsx 'C:\Users\YourName\Desktop\chore'
+  # Quote Windows paths! Unquoted, the shell strips every backslash.
+  ```
 - **`powershell`**: Execute Windows PowerShell directly from WSL terminal.
 
 ---

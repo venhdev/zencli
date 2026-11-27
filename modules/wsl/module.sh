@@ -55,19 +55,67 @@ wcppath() {
   printf '%s' "$p" | clip
 }
 
+# Windows path that lost its backslashes to the shell (e.g. C:UsersxDesktopy).
+# C:foo is also a valid Windows drive-relative path, so reject instead of guessing.
+_wcp_mangled_winpath() {
+  [[ $1 =~ ^[A-Za-z]: ]] && [[ ! $1 =~ ^[A-Za-z]:[\\/] ]]
+}
+
 wcp() {
   (($# == 2)) || {
-    echo "Usage: wcp <src> <dst>"
-    return 1
+    echo "Usage: wcp <src> <dst>" >&2
+    return 2
   }
 
-  local src="$1" dst="$2"
+  local src="$1" dst="$2" v
 
-  [[ $src =~ ^[A-Za-z]:[\\/].* ]] && src=$(wslpath -u "$src")
-  [[ $dst =~ ^[A-Za-z]:[\\/].* ]] && dst=$(wslpath -u "$dst")
+  for v in src dst; do
+    if _wcp_mangled_winpath "${!v}"; then
+      printf '✗ %s looks like a Windows path with its backslashes stripped by the shell:\n  %s\n' \
+        "$v" "${!v}" >&2
+      printf "  Quote it, e.g.: wcp %q 'C:\\\\Users\\\\...\\\\Desktop\\\\dir'\n" "$src" >&2
+      return 2
+    fi
+  done
 
-  echo "$src → $dst"
-  _run_confirm cp "$src" "$dst"
+  [[ -n $src && -n $dst ]] || {
+    echo "✗ Empty path" >&2
+    return 2
+  }
+
+  [[ $src =~ ^[A-Za-z]:[\\/] ]] && src=$(wslpath -u -- "$src")
+  [[ $dst =~ ^[A-Za-z]:[\\/] ]] && dst=$(wslpath -u -- "$dst")
+
+  [[ -e $src ]] || {
+    echo "✗ Source not found: $src" >&2
+    return 3
+  }
+  [[ -r $src ]] || {
+    echo "✗ Source not readable: $src" >&2
+    return 3
+  }
+
+  local dst_file
+  if [[ -d $dst ]]; then
+    dst_file="$(readlink -f -- "$dst")/$(basename -- "$src")"
+  else
+    [[ $dst == */ ]] && {
+      echo "✗ Destination directory does not exist: $dst" >&2
+      return 4
+    }
+    local dst_dir
+    dst_dir=$(dirname -- "$dst")
+    [[ -d $dst_dir ]] || {
+      echo "✗ Destination directory does not exist: $dst_dir" >&2
+      return 4
+    }
+    dst_file="$(readlink -f -- "$dst_dir")/$(basename -- "$dst")"
+  fi
+
+  [[ -e $dst_file ]] && echo "! Destination exists and will be overwritten: $dst_file"
+
+  echo "$src → $dst_file"
+  _run_confirm cp -- "$src" "$dst_file"
 }
 
 # Sleep Windows host after X minutes from WSL

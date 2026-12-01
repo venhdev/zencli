@@ -141,50 +141,136 @@ cpwd() {
   echo "Copied (Linux): $abs_path"
 }
 
-# Cross-platform clipboard read helper (stdout)
+# Resolve the Windows PowerShell path for clipboard reads (WSL/MSYS).
+_paste_win_exe() {
+  if command -v powershell.exe &>/dev/null; then
+    printf '%s' "powershell.exe"
+    return 0
+  fi
+  local win_ps="${DOTFILES_WIN_PATH:-$_WIN_DIR}/System32/WindowsPowerShell/v1.0/powershell.exe"
+  if [[ -x "$win_ps" ]]; then
+    printf '%s' "$win_ps"
+    return 0
+  fi
+  return 1
+}
+
+# Read from one clipboard backend and print the data to stdout.
+_paste_read() {
+  case "$1" in
+    powershell)
+      [[ -n "${_PASTE_PS_EXE:-}" ]] || return 1
+      # Strip \r — Get-Clipboard returns Windows CRLF line endings
+      "$_PASTE_PS_EXE" -NoProfile -Command "Get-Clipboard" 2>/dev/null | tr -d '\r'
+      return ${PIPESTATUS[0]}
+      ;;
+    pbpaste)  pbpaste ;;
+    wl-paste) wl-paste --no-newline ;;
+    xclip)    xclip -selection clipboard -o ;;
+    xsel)     xsel --clipboard --output ;;
+    *)        return 1 ;;
+  esac
+}
+
+# Ask before switching clipboard direction. Enter accepts, q/n/esc cancels,
+# any other key re-asks. Returns 0 to try the alternate, 1 to abort.
+_paste_confirm_alternate() {
+  local primary_label="$1" alt_label="$2" key rc
+  {
+    printf '⚠️  paste_clip: %s did not return any text.\n' "$primary_label"
+    printf '    Remaining option: %s\n' "$alt_label"
+  } >&2
+  while true; do
+    printf '    Press Enter to try it, or q/n/esc to cancel: ' >&2
+    IFS= read -r -s -n 1 key
+    rc=$?
+    printf '\n' >&2
+    ((rc == 0)) || return 1
+    case "$key" in
+      ''|$'\r'|$'\n') return 0 ;;
+      q|Q|n|N|$'\e')   return 1 ;;
+    esac
+  done
+}
+
+# Cross-platform clipboard read helper (stdout).
+# On WSL/MSYS the Windows clipboard is read first. If it yields no text, the
+# helper asks before trying the WSLg/Linux clipboard — it never switches silently.
 paste_clip() {
+  local -a backends=() labels=()
+  local ps_exe=""
+
   case "$_OS_TYPE" in
     darwin)
       if command -v pbpaste &>/dev/null; then
-        pbpaste
-        return $?
+        backends+=(pbpaste); labels+=("macOS clipboard (pbpaste)")
       fi
       ;;
     wsl|msys)
-      # Resolve powershell.exe from PATH or known Windows location (mirrors clip() pattern)
-      local ps_exe=""
-      if command -v powershell.exe &>/dev/null; then
-        ps_exe="powershell.exe"
-      else
-        local win_ps="${DOTFILES_WIN_PATH:-$_WIN_DIR}/System32/WindowsPowerShell/v1.0/powershell.exe"
-        [[ -x "$win_ps" ]] && ps_exe="$win_ps"
+      if ps_exe="$(_paste_win_exe)"; then
+        _PASTE_PS_EXE="$ps_exe"
+        backends+=(powershell); labels+=("Windows clipboard (powershell Get-Clipboard)")
       fi
-      if [[ -n "$ps_exe" ]]; then
-        # Strip \r — Get-Clipboard returns Windows CRLF line endings
-        "$ps_exe" -NoProfile -Command "Get-Clipboard" 2>/dev/null | tr -d '\r'
-        return ${PIPESTATUS[0]}
-      fi
-      # WSLg Wayland fallback
       if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-paste &>/dev/null; then
-        wl-paste --no-newline
-        return $?
+        backends+=(wl-paste); labels+=("WSLg/Linux clipboard (wl-paste)")
+      elif command -v xclip &>/dev/null; then
+        backends+=(xclip); labels+=("WSLg/Linux clipboard (xclip)")
+      elif command -v xsel &>/dev/null; then
+        backends+=(xsel); labels+=("WSLg/Linux clipboard (xsel)")
       fi
       ;;
     linux)
       if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-paste &>/dev/null; then
-        wl-paste --no-newline
-        return $?
+        backends+=(wl-paste); labels+=("Wayland clipboard (wl-paste)")
       elif command -v xclip &>/dev/null; then
-        xclip -selection clipboard -o
-        return $?
+        backends+=(xclip); labels+=("X11 clipboard (xclip)")
       elif command -v xsel &>/dev/null; then
-        xsel --clipboard --output
-        return $?
+        backends+=(xsel); labels+=("X11 clipboard (xsel)")
       fi
       ;;
   esac
-  echo "❌ No supported clipboard read utility found (pbpaste, wl-paste, xclip, xsel, powershell)" >&2
-  return 1
+
+  if ((${#backends[@]} == 0)); then
+    echo "❌ No supported clipboard read utility found (pbpaste, wl-paste, xclip, xsel, powershell)" >&2
+    return 1
+  fi
+
+  local content rc=0
+  content="$(_paste_read "${backends[0]}")" || rc=$?
+
+  if ((rc == 0)) && [[ -n "$content" ]]; then
+    printf '%s' "$content"
+    return 0
+  fi
+
+  # Primary yielded nothing. Do not fall back silently.
+  if ((${#backends[@]} < 2)); then
+    if ((rc != 0)); then
+      echo "❌ paste_clip: failed to read ${labels[0]}." >&2
+      return 1
+    fi
+    printf '%s' "$content"
+    return 0
+  fi
+
+  if [[ ! -t 0 ]]; then
+    echo "⚠️  paste_clip: ${labels[0]} did not return any text. Remaining option: ${labels[1]} (skipped; stdin is not a terminal)." >&2
+    return 1
+  fi
+
+  if ! _paste_confirm_alternate "${labels[0]}" "${labels[1]}"; then
+    echo "paste_clip: cancelled." >&2
+    return 1
+  fi
+
+  rc=0
+  content="$(_paste_read "${backends[1]}")" || rc=$?
+  if ((rc != 0)); then
+    echo "❌ paste_clip: failed to read ${labels[1]}." >&2
+    return 1
+  fi
+  printf '%s' "$content"
+  return 0
 }
 
 # Save clipboard content to a zencli-managed temp file.
@@ -207,9 +293,10 @@ c2f() {
     esac
   done
 
-  local content
-  if ! content="$(paste_clip 2>/dev/null)"; then
-    echo "❌ Failed to read clipboard." >&2
+  local content rc=0
+  content="$(paste_clip)" || rc=$?
+  if ((rc != 0)); then
+    # paste_clip already explained the failure or cancellation.
     return 1
   fi
 

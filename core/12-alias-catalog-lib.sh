@@ -207,7 +207,7 @@ _zen_alias_catalog() {
     utils[++n_u] = "pscpu" SEP "ps -eo pid,%cpu" SEP "Show top processes by CPU usage";
     utils[++n_u] = "gete" SEP "printenv [key]" SEP "Inspect or search environment variables";
     utils[++n_u] = "clip"       SEP "pbcopy | clip.exe | wl-copy"      SEP "Cross-platform clipboard copy helper";
-    utils[++n_u] = "paste_clip" SEP "pbpaste | wl-paste | xclip -o"   SEP "Cross-platform clipboard read helper (stdout)";
+    utils[++n_u] = "paste_clip" SEP "pbpaste | wl-paste | xclip -o"   SEP "Cross-platform clipboard read helper (stdout; asks before switching WSL↔WSLg)";
     utils[++n_u] = "cpwd"       SEP "readlink -f | clip"               SEP "Copy Linux path of target (default: PWD) to clipboard";
     utils[++n_u] = "c2f"        SEP "clipboard → temp file + copy path" SEP "Save clipboard to temp file and copy its path; -n to skip copy";
     utils[++n_u] = "c2fn"       SEP "c2f -n"                           SEP "Save clipboard to temp file only (no path copy)";

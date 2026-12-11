@@ -126,14 +126,6 @@ handle_cancel() {
 trap restore_cursor EXIT
 trap handle_cancel INT TERM
 
-# ==============================================================================
-# TUI Engine Hand-off to Standardized Library (core/05-tui-lib.sh)
-# ==============================================================================
-if ! declare -F _tui_select_one >/dev/null 2>&1; then
-  echo "Error: Standardized TUI library (core/05-tui-lib.sh) could not be loaded." >&2
-  exit 1
-fi
-
 # --- Declarative Windows Tool Registry & Probe ---
 
 _probe_windows_tools() {
@@ -306,6 +298,21 @@ if [[ -z "${DOTFILES_REEXEC:-}" ]]; then
       exec bash "$DIR/install.sh" "$@"
     fi
   fi
+fi
+
+# ==============================================================================
+# TUI Engine Hand-off to Standardized Library (core/05-tui-lib.sh)
+# ==============================================================================
+if ! declare -F _tui_select_one >/dev/null 2>&1; then
+  if [[ -f "$DIR/core/05-tui-lib.sh" ]]; then
+    . "$DIR/core/05-tui-lib.sh"
+  elif [[ -f "${BASH_SOURCE[0]%/*}/core/05-tui-lib.sh" ]]; then
+    . "${BASH_SOURCE[0]%/*}/core/05-tui-lib.sh"
+  fi
+fi
+if ! declare -F _tui_select_one >/dev/null 2>&1; then
+  echo "Error: Standardized TUI library (core/05-tui-lib.sh) could not be loaded." >&2
+  exit 1
 fi
 
 # 2. Existing local config detection

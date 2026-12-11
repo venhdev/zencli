@@ -225,7 +225,91 @@ for leg_state in "$LEGACY_ZEN_STATE_DIR" "$LEGACY_STATE_DIR"; do
   fi
 done
 
+ensure_git() {
+  if command -v git >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local use_sudo=0
+  if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    use_sudo=1
+  fi
+
+  local pkg_mgr=""
+  local display_cmd=""
+  if command -v apt-get >/dev/null 2>&1; then
+    pkg_mgr="apt"
+    display_cmd="apt-get update && apt-get install -y git"
+  elif command -v dnf >/dev/null 2>&1; then
+    pkg_mgr="dnf"
+    display_cmd="dnf install -y git"
+  elif command -v pacman >/dev/null 2>&1; then
+    pkg_mgr="pacman"
+    display_cmd="pacman -Sy --noconfirm git"
+  elif command -v apk >/dev/null 2>&1; then
+    pkg_mgr="apk"
+    display_cmd="apk add --no-cache git"
+  elif command -v brew >/dev/null 2>&1; then
+    pkg_mgr="brew"
+    use_sudo=0
+    display_cmd="brew install git"
+  else
+    echo "Error: git is required to install ZenCLI, and no supported package manager (apt-get, dnf, pacman, apk, brew) was found." >&2
+    exit 1
+  fi
+
+  if (( use_sudo )); then
+    if ! command -v sudo >/dev/null 2>&1; then
+      echo "Error: git is required to install ZenCLI, but 'sudo' is not available. Please run as root: ${display_cmd}" >&2
+      exit 1
+    fi
+    if [[ "$pkg_mgr" == "apt" ]]; then
+      display_cmd="sudo apt-get update && sudo apt-get install -y git"
+    else
+      display_cmd="sudo ${display_cmd}"
+    fi
+  fi
+
+  if ! can_prompt_interactively; then
+    echo "Error: git is required to install ZenCLI, and no interactive terminal is available to confirm installation." >&2
+    echo "Please install git manually: ${display_cmd}" >&2
+    exit 1
+  fi
+
+  printf "\ngit is required to install ZenCLI, but was not found on this system.\n" > /dev/tty
+  if ! prompt_yes_no "Install git now using \`${display_cmd}\`?"; then
+    echo "Installation cancelled. Please install git manually (${display_cmd}) and re-run." >&2
+    exit 1
+  fi
+
+  local prefix=()
+  (( use_sudo )) && prefix=(sudo)
+  case "$pkg_mgr" in
+    apt)
+      "${prefix[@]}" apt-get update < /dev/tty && "${prefix[@]}" apt-get install -y git < /dev/tty
+      ;;
+    dnf)
+      "${prefix[@]}" dnf install -y git < /dev/tty
+      ;;
+    pacman)
+      "${prefix[@]}" pacman -Sy --noconfirm git < /dev/tty
+      ;;
+    apk)
+      "${prefix[@]}" apk add --no-cache git < /dev/tty
+      ;;
+    brew)
+      brew install git < /dev/tty
+      ;;
+  esac
+
+  if ! command -v git >/dev/null 2>&1; then
+    echo "Error: git installation completed, but 'git' is still not in PATH." >&2
+    exit 1
+  fi
+}
+
 # 1. Update or clone repository
+ensure_git
 if [[ -n "${DOTFILES_REEXEC:-}" ]]; then
   ACTION=updated
 elif [[ -d "$DIR/.git" ]]; then

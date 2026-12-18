@@ -5,9 +5,11 @@ DIR="${ZENCLI_DIR:-${ZEN_DIR:-${DOTFILES_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/
 LEGACY_ZEN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/zen"
 LEGACY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles"
 BASHRC="${DOTFILES_BASHRC:-$HOME/.bashrc}"
-MANIFEST="$DIR/.installed.json"
-[[ -f "$MANIFEST" ]] || MANIFEST="$LEGACY_ZEN_DIR/.installed.json"
-[[ -f "$MANIFEST" ]] || MANIFEST="$LEGACY_DIR/.installed.json"
+MANIFEST="${ZEN_MANIFEST:-$DIR/.installed.json}"
+if [[ -z "${ZEN_MANIFEST:-}" ]]; then
+  [[ -f "$MANIFEST" ]] || MANIFEST="$LEGACY_ZEN_DIR/.installed.json"
+  [[ -f "$MANIFEST" ]] || MANIFEST="$LEGACY_DIR/.installed.json"
+fi
 
 can_prompt_interactively() {
   { exec 3<>/dev/tty; } 2>/dev/null || return 1
@@ -74,12 +76,24 @@ for git_inc in data.get("git_includes", []):
     os.system(f"git config --global --unset-all include.path \"{git_inc}\" 2>/dev/null")
     print(f"✔ Unset git include: {git_inc}")
 
-# 4. Clean user-installed tools in ~/.local/bin tracked in manifest
-local_bin_prefix = os.path.expanduser("~/.local/bin/")
+# 4. Clean user-installed tools tracked in manifest
+home_root = os.path.abspath(os.path.expanduser("~"))
+home_real = os.path.realpath(home_root)
+local_bin_prefix = os.path.join(home_root, ".local", "bin") + os.sep
+user_origins = {"github", "script", "zip"}
 for tool_name, tool_data in data.get("tools", {}).items():
-    if tool_data.get("origin") == "github" or tool_data.get("binary_path", "").startswith(local_bin_prefix):
-        bin_path = tool_data.get("binary_path")
-        if bin_path and os.path.exists(bin_path):
+    origin = tool_data.get("origin")
+    raw_path = tool_data.get("binary_path") or ""
+    if not raw_path:
+        continue
+    bin_path = os.path.abspath(os.path.expanduser(raw_path))
+    if bin_path == home_root or not bin_path.startswith(home_root + os.sep):
+        continue
+    parent_real = os.path.realpath(os.path.dirname(bin_path))
+    if parent_real != home_real and not parent_real.startswith(home_real + os.sep):
+        continue
+    if origin in user_origins or bin_path.startswith(local_bin_prefix):
+        if os.path.islink(bin_path) or os.path.isfile(bin_path):
             try:
                 os.remove(bin_path)
                 print(f"✔ Removed managed tool binary: {bin_path}")

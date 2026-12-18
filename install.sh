@@ -490,7 +490,7 @@ menu_labels=(
   "docker    - Docker Shortcuts (dps, dcl cleanup)"
   "ai        - AI & Agent Tools (Claude, OpenClaw, Skills CLI, MCP Orchestrator)"
   "gitconfig - Git Aliases & Config (lg, lga, inf, br, co, ...)"
-  "tools     - Common CLI Tools (Debian/Ubuntu apt: git, curl, jq, rg)"
+  "tools     - Managed CLI Tools (catalog: git, curl, jq, rg, lazygit, uv, zenf, go, gh, AI CLIs)"
 )
 num_items=${#modules[@]}
 selected=(0 0 0 0 0 0 0 0)
@@ -759,7 +759,7 @@ elif can_prompt_interactively; then
   fi
 
   if (( selected[7] )); then
-    printf "   \033[1;32m[✔] tools\033[0m     -> Common CLI tools (git, curl, jq, rg)\n" >/dev/tty
+    printf "   \033[1;32m[✔] tools\033[0m     -> Managed CLI tools (git, curl, jq, rg, lazygit, uv, zenf, go, gh, AI CLIs)\n" >/dev/tty
   else
     printf "   \033[90m[ ] tools     -> Disabled\033[0m\n" >/dev/tty
   fi
@@ -896,10 +896,10 @@ fi
 
 # 9. Write Installation State Manifest (.installed.json)
 write_manifest() {
-  local manifest_file="$DIR/.installed.json"
+  local manifest_file="${ZEN_MANIFEST:-$DIR/.installed.json}"
   local now
   now="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date +"%Y-%m-%dT%H:%M:%SZ")"
-  
+
   local shell_hooks_json="[]"
   if ((${#MANIFEST_SHELL_HOOKS[@]} > 0)); then
     local items=()
@@ -928,9 +928,48 @@ write_manifest() {
     terminal_configs_json="[ $(IFS=,; echo "${MANIFEST_TERMINAL_CONFIGS[*]}") ]"
   fi
 
+  mkdir -p "$(dirname "$manifest_file")" 2>/dev/null || true
+
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$manifest_file" "$now" "$_OS_TYPE" "$shell_hooks_json" "$symlinks_json" "$git_includes_json" "$terminal_configs_json" <<'PY'
+import json, os, sys
+
+manifest_file, now, os_type, shell_hooks, symlinks, git_includes, terminal_configs = sys.argv[1:8]
+data = {}
+if os.path.exists(manifest_file):
+    try:
+        with open(manifest_file, "r") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+        else:
+            raise ValueError("manifest root is not an object")
+    except Exception as exc:
+        print(f"Warning: preserving fresh manifest after parse error: {exc}", file=sys.stderr)
+        data = {}
+
+data["version"] = "1.1.0"
+data["installed_at"] = data.get("installed_at") or now
+data["platform"] = os_type
+data["shell_hooks"] = json.loads(shell_hooks)
+data["symlinks"] = json.loads(symlinks)
+data["git_includes"] = json.loads(git_includes)
+data["terminal_configs"] = json.loads(terminal_configs)
+if not isinstance(data.get("tools"), dict):
+    data["tools"] = {}
+
+tmp_path = manifest_file + ".tmp"
+with open(tmp_path, "w") as f:
+    json.dump(data, f, indent=2)
+os.replace(tmp_path, manifest_file)
+PY
+    return 0
+  fi
+
   local tools_json="{}"
-  if [[ -f "$manifest_file" ]] && command -v python3 >/dev/null 2>&1; then
-    tools_json="$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])).get("tools", {})))' "$manifest_file" 2>/dev/null || echo "{}")"
+  if [[ -f "$manifest_file" ]]; then
+    tools_json="$(sed -n 's/.*"tools"[[:space:]]*:[[:space:]]*\({.*}\).*/\1/p' "$manifest_file" | head -n 1)"
+    [[ -n "$tools_json" ]] || tools_json="{}"
   fi
 
   cat > "$manifest_file.tmp" <<JSON_EOF
@@ -947,6 +986,7 @@ write_manifest() {
 JSON_EOF
   mv "$manifest_file.tmp" "$manifest_file"
 }
+
 write_manifest
 
 # 10. Common CLI Tools (if selected)

@@ -143,45 +143,53 @@ except Exception:
   # [4/5] Managed Developer Toolchain Ledger (.installed.json)
   # ----------------------------------------------------------------------------
   printf "\n${c_bold}[4/5] Managed Developer Toolchain Ledger${c_reset}\n"
-  local registered_tools=("git" "curl" "jq" "rg" "lazygit")
-  for t in "${registered_tools[@]}"; do
-    if command -v "$t" >/dev/null 2>&1; then
-      local t_path
-      t_path="$(command -v "$t")"
-      local t_ver="installed"
-
-      case "$t" in
-        git)
-          t_ver="$(git --version 2>/dev/null | awk '{print $3}')"
-          ;;
-        curl)
-          t_ver="$(curl --version 2>/dev/null | head -1 | awk '{print $2}')"
-          ;;
-        jq)
-          t_ver="$(jq --version 2>/dev/null | sed -E 's/^jq-?//')"
-          ;;
-        rg)
-          t_ver="$(rg --version 2>/dev/null | head -1 | awk '{print $2}')"
-          ;;
-        lazygit)
-          local lz_raw lz_re
-          lz_raw="$(lazygit --version 2>/dev/null || true)"
-          lz_re="(, |^)version=[^0-9]*([0-9]+\.[0-9]+(\.[0-9]+)?)"
-          if [[ "$lz_raw" =~ $lz_re ]]; then
-            t_ver="${BASH_REMATCH[2]}"
-          else
-            t_ver="installed"
-          fi
-          ;;
-      esac
-
-      printf "  ${c_green}✔${c_reset} %-10s v%-12s (%s)\n" "$t" "$t_ver" "$t_path"
-      ((pass_count++))
+  local tool_installer="$dotfiles_root/scripts/install-tools.sh"
+  if [[ -f "$tool_installer" ]]; then
+    # Run --check against a disposable manifest copy so doctor never mutates
+    # the host ledger while the installer refreshes its latest-version cache.
+    local tool_tmp_dir tool_manifest tool_report="" tool_rc=0
+    tool_tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/zen-doctor-tools.XXXXXX" 2>/dev/null || mktemp -d 2>/dev/null || true)"
+    if [[ -z "$tool_tmp_dir" ]]; then
+      printf "  ${c_red}✖${c_reset} Unable to create isolated manifest copy for tool audit\n"
+      tool_rc=1
     else
-      printf "  ${c_yellow}⚠${c_reset} %-10s %-13s (Run 'zen i %s' or 'zen i --all')\n" "$t" "NOT INSTALLED" "$t"
+      tool_manifest="$tool_tmp_dir/.installed.json"
+      if [[ -f "$manifest_file" ]]; then
+        cp "$manifest_file" "$tool_manifest" 2>/dev/null || true
+      fi
+      tool_report="$(ZEN_MANIFEST="$tool_manifest" bash "$tool_installer" --check --all 2>&1)" || tool_rc=$?
+      rm -rf "$tool_tmp_dir"
+    fi
+    local tline outdated_tools=0 missing_tools=0 verify_issues=0 manual_tools=0
+    if [[ -n "$tool_report" ]]; then
+      while IFS= read -r tline; do
+        printf "  %s\n" "$tline"
+        case "$tline" in
+          *" OUTDATED "*) outdated_tools=$((outdated_tools + 1)) ;;
+          *" MISSING "*) missing_tools=$((missing_tools + 1)) ;;
+          *" REPO-UNCONFIGURED "*|*" verify=missing"*|*" VERIFY-ERROR "*) verify_issues=$((verify_issues + 1)) ;;
+          *" MANUAL "*) manual_tools=$((manual_tools + 1)) ;;
+        esac
+      done <<< "$tool_report"
+    fi
+    if (( tool_rc != 0 )); then
+      printf "  ${c_red}✖${c_reset} Catalog check failed (exit %d)\n" "$tool_rc"
+      ((fail_count++))
+    elif (( verify_issues > 0 )); then
+      printf "  ${c_red}✖${c_reset} %d managed tool verification issue(s) detected (run 'zen i <tool>' to repair)\n" "$verify_issues"
+      ((fail_count++))
+    else
+      ((pass_count++))
+    fi
+    if (( outdated_tools > 0 || missing_tools > 0 || manual_tools > 0 )); then
+      printf "  ${c_yellow}⚠${c_reset} Tool state: %d outdated, %d missing, %d manual (run 'zen upgrade --all' or 'zen i --all')\n" \
+        "$outdated_tools" "$missing_tools" "$manual_tools"
       ((warn_count++))
     fi
-  done
+  else
+    printf "  ${c_yellow}⚠${c_reset} Tool installer not found at %s\n" "$tool_installer"
+    ((warn_count++))
+  fi
 
   # ----------------------------------------------------------------------------
   # [5/5] Command Audit Log & State Directory

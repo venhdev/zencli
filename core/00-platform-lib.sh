@@ -452,9 +452,12 @@ _get_cmdlog_path() {
 
 # Dynamic Manifest File Resolver
 _get_manifest_path() {
+  if [[ -n "${ZEN_MANIFEST:-}" ]]; then
+    echo "$ZEN_MANIFEST"
+    return 0
+  fi
   local root="$(_get_zen_root)"
   local candidates=(
-    "${ZEN_MANIFEST:-}"
     "$root/.installed.json"
     "$(_get_zen_state_dir)/.installed.json"
     "${XDG_CONFIG_HOME:-$HOME/.config}/zencli/.installed.json"
@@ -1149,6 +1152,40 @@ zen() {
   zencli "$@"
 }
 
+_zen_tool_is_catalog_managed() {
+  local name="${1:-}"
+  [[ -n "$name" ]] || return 1
+  local root catalog platform
+  root="$(_get_dotfiles_root)"
+  catalog="${ZENCLI_TOOLS_CATALOG:-$root/scripts/tools.catalog}"
+  platform="${ZENCLI_TOOLS_PLATFORM:-linux}"
+  [[ -f "$catalog" ]] || return 1
+  awk -F'|' -v name="$name" -v platform="$platform" '
+    BEGIN { name = tolower(name); found = 0 }
+    {
+      gsub(/\r/, "")
+      if ($0 ~ /^#/ || $0 ~ /^[[:space:]]*$/) next
+      if ($1 == "id" && $2 == "cmd") next
+      if ($3 == platform) {
+        if (tolower($1) == name || tolower($2) == name) found = 1
+        n = split($11, parts, ";")
+        for (i = 1; i <= n; i++) {
+          if (parts[i] ~ /^pkg=/) {
+            v = substr(parts[i], 5)
+            if (tolower(v) == name) found = 1
+          } else if (parts[i] ~ /^aliases=/) {
+            m = split(substr(parts[i], 9), al, ",")
+            for (j = 1; j <= m; j++) {
+              if (tolower(al[j]) == name) found = 1
+            }
+          }
+        }
+      }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$catalog"
+}
+
 _zen_cmd_install() {
   if [[ $# -eq 0 ]]; then
     echo "❌ Error: Missing package name or option." >&2
@@ -1173,7 +1210,36 @@ _zen_cmd_install() {
     return $?
   fi
 
-  _zen_package_action "install" "$@"
+  local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
+  local -a managed=() unmanaged=()
+  local arg
+  for arg in "$@"; do
+    if _zen_tool_is_catalog_managed "$arg"; then
+      managed+=("$arg")
+    else
+      unmanaged+=("$arg")
+    fi
+  done
+
+  local managed_rc=0 unmanaged_rc=0
+  if (( ${#managed[@]} > 0 )); then
+    if [[ -f "$installer" ]]; then
+      bash "$installer" --install "${managed[@]}" || managed_rc=$?
+    else
+      echo "Error: Developer tools installer not found at $installer" >&2
+      managed_rc=1
+    fi
+  fi
+  if (( ${#unmanaged[@]} > 0 )); then
+    _zen_package_action "install" "${unmanaged[@]}" || unmanaged_rc=$?
+  fi
+  if (( managed_rc != 0 )); then
+    return "$managed_rc"
+  fi
+  if (( unmanaged_rc != 0 )); then
+    return "$unmanaged_rc"
+  fi
+  return 0
 }
 
 _zen_cmd_remove() {
@@ -1181,10 +1247,39 @@ _zen_cmd_remove() {
     echo "❌ Error: Missing package name to remove." >&2
     echo
     echo "Usage:" >&2
-    echo "  zen rm <pkg...>      Uninstall package(s)" >&2
+    echo "  zen rm <pkg...>      Uninstall package(s) or managed tool(s)" >&2
     return 1
   fi
-  _zen_package_action "remove" "$@"
+  local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
+  local -a managed=() unmanaged=()
+  local arg
+  for arg in "$@"; do
+    if _zen_tool_is_catalog_managed "$arg"; then
+      managed+=("$arg")
+    else
+      unmanaged+=("$arg")
+    fi
+  done
+
+  local managed_rc=0 unmanaged_rc=0
+  if (( ${#managed[@]} > 0 )); then
+    if [[ -f "$installer" ]]; then
+      bash "$installer" --remove "${managed[@]}" || managed_rc=$?
+    else
+      echo "Error: Developer tools installer not found at $installer" >&2
+      managed_rc=1
+    fi
+  fi
+  if (( ${#unmanaged[@]} > 0 )); then
+    _zen_package_action "remove" "${unmanaged[@]}" || unmanaged_rc=$?
+  fi
+  if (( managed_rc != 0 )); then
+    return "$managed_rc"
+  fi
+  if (( unmanaged_rc != 0 )); then
+    return "$unmanaged_rc"
+  fi
+  return 0
 }
 
 _zen_cmd_update() {
@@ -1194,27 +1289,18 @@ _zen_cmd_update() {
   fi
 
   echo "==> Updating package repository indexes..."
-  _zen_package_action "update"
+  _zen_package_action "update" || return $?
 
   if (( check_all )); then
     echo
-    echo "==> Tracking managed developer tools..."
-    local manifest_file="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/.installed.json"
-    if [[ -f "$manifest_file" ]] && command -v python3 >/dev/null 2>&1; then
-      python3 -c '
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        data = json.load(f)
-    tools = data.get("tools", {})
-    if tools:
-        print(f"Tracking {len(tools)} managed tools in .installed.json:")
-        for k, v in sorted(tools.items()):
-            print(f"  • {k:10s} (v{v.get(\"installed_version\", \"?\")}) origin: {v.get(\"origin\", \"?\")}")
-except Exception:
-    pass
-' "$manifest_file" 2>/dev/null || true
+    echo "==> Checking managed developer tools..."
+    local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
+    if [[ -f "$installer" ]]; then
+      bash "$installer" --check --all
+      return $?
     fi
+    echo "Error: Developer tools installer not found at $installer" >&2
+    return 1
   fi
 }
 
@@ -1223,27 +1309,59 @@ _zen_cmd_upgrade() {
     echo "⚠️  Notice: 'zen upgrade' requires an explicit target to prevent unintended system-wide modifications." >&2
     echo
     echo "Usage:" >&2
-    echo "  zen upgrade --all       Upgrade system packages AND managed developer tools" >&2
+    echo "  zen upgrade --all       Upgrade system packages AND installed managed developer tools" >&2
     echo "  zen upgrade system      Upgrade system packages only (apt/brew/pacman/winget)" >&2
-    echo "  zen upgrade <pkg...>    Upgrade/reinstall specific package(s)" >&2
+    echo "  zen upgrade <pkg...>    Upgrade/reinstall specific package(s) or managed tool(s)" >&2
     return 1
   fi
 
+  local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
   case "$1" in
     --all|-a)
       echo "==> Upgrading system packages..."
-      _zen_package_action "upgrade"
+      _zen_package_action "upgrade" || return $?
       echo
-      echo "==> Updating managed developer tools..."
-      local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
-      bash "$installer" --all
+      echo "==> Updating installed managed developer tools..."
+      if [[ -f "$installer" ]]; then
+        bash "$installer" --update --all
+        return $?
+      fi
+      echo "Error: Developer tools installer not found at $installer" >&2
+      return 1
       ;;
     system)
       echo "==> Upgrading system packages..."
       _zen_package_action "upgrade"
       ;;
     *)
-      _zen_package_action "install" "$@"
+      local -a managed=() unmanaged=()
+      local arg
+      for arg in "$@"; do
+        if _zen_tool_is_catalog_managed "$arg"; then
+          managed+=("$arg")
+        else
+          unmanaged+=("$arg")
+        fi
+      done
+      local managed_rc=0 unmanaged_rc=0
+      if (( ${#managed[@]} > 0 )); then
+        if [[ -f "$installer" ]]; then
+          bash "$installer" --update "${managed[@]}" || managed_rc=$?
+        else
+          echo "Error: Developer tools installer not found at $installer" >&2
+          managed_rc=1
+        fi
+      fi
+      if (( ${#unmanaged[@]} > 0 )); then
+        _zen_package_action "install" "${unmanaged[@]}" || unmanaged_rc=$?
+      fi
+      if (( managed_rc != 0 )); then
+        return "$managed_rc"
+      fi
+      if (( unmanaged_rc != 0 )); then
+        return "$unmanaged_rc"
+      fi
+      return 0
       ;;
   esac
 }
@@ -1652,11 +1770,11 @@ Developer Tools TUI:
 Headless Package Management:
   zencli i <pkg...>        Install system package(s) or managed tool(s)
   zencli i --all           Batch install missing managed dev tools
-  zencli rm <pkg...>       Uninstall package(s)
-  zencli update [--all]    Refresh package index indexes (--all includes tool metadata)
-  zencli upgrade --all     Upgrade system packages AND managed developer tools
+  zencli rm <pkg...>       Uninstall package(s) or managed tool(s)
+  zencli update [--all]    Refresh package indexes (--all checks managed tool state)
+  zencli upgrade --all     Upgrade system packages AND installed managed dev tools
   zencli upgrade system    Upgrade system package manager only
-  zencli upgrade <pkg...>  Upgrade or reinstall specific package(s)
+  zencli upgrade <pkg...>  Upgrade/reinstall package(s) or managed tool(s)
   zencli search <query>    Search for packages in repository
 
 Agent Skills & MCP:

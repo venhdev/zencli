@@ -72,7 +72,7 @@ Re-runs the dotfiles installer to update the repository, configure shell profile
 
 Convenient module shortcuts:
 - `zen setup` (or `insdf`) → Launch interactive module selector
-- `zen setup zen` → Manage and provision CLI tools (git, curl, jq, rg, lazygit)
+- `zen setup zen` → Manage and provision CLI tools (git, curl, jq, rg, lazygit, uv, zenf, go, gh, codex, claude, opencode, agy)
 - `zen setup ssh` → Configure SSH agent and keys
 - `zen setup wsl` → Configure WSL interop tools
 - `zen setup mobile` → Configure Flutter, Shorebird, and Android ADB
@@ -306,17 +306,27 @@ Unified command gateway and workstation orchestrator managing system packages, d
 zen tui
 
 # 2. Headless Developer Tool Provisioning
-zen i --all                 # Batch install missing managed tools (git, curl, jq, rg, lazygit, uv, zenf)
+zen i --all                 # Batch install missing managed tools (git, curl, jq, rg, lazygit, uv, zenf, go, gh, codex, claude, opencode, agy)
+zen i gh                    # Install GitHub CLI from the official signed APT repository (not the distro package)
+zen i codex                 # Install OpenAI Codex CLI via the official installer to ~/.local/bin
+zen i claude                # Install Anthropic Claude Code CLI via the official installer
+zen i opencode              # Install OpenCode CLI via the official installer (~/.opencode/bin)
+zen i agy                   # Install Google Antigravity CLI via the official installer
 zen i zenforge              # Install official pre-built zenf to ~/.local/bin
 zen i zenforge -s <path>    # Audit requirements, build from source & install
 zen i ripgrep lazygit       # Install package(s) or tools (shorthand: ins)
-zen rm jq                   # Uninstall package(s)
+zen rm jq                   # Uninstall package(s) or managed tool(s)
+./scripts/install-tools.sh --check --all    # Audit state (installed/outdated/missing/verify; updates latest cache)
+./scripts/install-tools.sh --update gh      # Update one managed tool via its provider
+./scripts/install-tools.sh --remove rg      # Remove one managed tool
+./scripts/install-tools.sh --help           # All lifecycle actions (--install/--update/--remove/--check)
 
 # 3. Safe Repository Updates & Upgrades
 zen update                  # Refresh package manager indexes
-zen update --all            # Refresh package indexes + track managed tool versions
-zen upgrade --all           # Upgrade system packages AND managed developer tools
+zen update --all            # Refresh package indexes + audit managed tool state (no installs)
+zen upgrade --all           # Upgrade system packages AND installed managed developer tools
 zen upgrade system          # Upgrade system package manager only
+zen upgrade gh              # Update a managed tool via its provider (unmanaged names keep install fallback)
 
 # 4. Ecosystem Health Doctor & Diagnostics
 zen doctor                  # Audit OS, shell hooks, symlinks, git invariants, and tools
@@ -348,6 +358,27 @@ zen mcp rm <client>         # Remove MCP server configuration from client
 zen setup [modules...]      # Re-run modular dotfiles installer (replaces insdf)
 zen sync                    # Git pull dotfiles repository & re-apply configurations
 ```
+
+On Windows (PowerShell), `zen i` provisions managed tools via their official installers, archives, or winget, while `zen rm` and `zen upgrade` route through the same catalog lifecycle:
+
+```powershell
+zen i --all                 # Install all missing managed tools
+zen i claude                # https://claude.ai/install.ps1
+zen i codex                 # https://chatgpt.com/codex/install.ps1
+zen i agy                   # https://antigravity.google/cli/install.ps1
+zen i opencode              # Shows the official WSL/Git Bash installer instructions
+zen i gh                    # GitHub CLI via winget (GitHub.cli)
+zen upgrade gh              # winget upgrade --id GitHub.cli --exact
+zen upgrade --all           # System packages + installed managed tools
+zen rm gh                   # winget uninstall --id GitHub.cli --exact
+zen update                  # Refresh package indexes only
+zen update --all            # Refresh indexes + audit managed tools
+zen upgrade system          # System package manager only
+```
+
+Managed tools and install methods are declared in the shared catalog `scripts/tools.catalog`, consumed by both Linux/WSL (`scripts/install-tools.sh`) and Windows (`powershell/core/00-PlatformShims.ps1`). Each row uses the columns `id|cmd|platform|method|desc|homepage|upstream_repo|version_cmd|version_regex|bin_globs|params`. Supported providers are `apt`, `apt_repo`, `github`, `script`, `winget`, and `manual`; adding a tool or alternate install method means adding a catalog row with the provider’s required `params` (no per-tool branches in the engine or TUI). Catalog validation fails closed on missing headers, wrong column counts, unknown platforms/methods, duplicate `id|platform` rows, malformed params, and missing required provider params.
+
+Provider verification params are declared in `params` and never silently bypassed when present: `apt_repo` requires `keyring_sha256` (and optional `keyring_fingerprint`) plus an HTTPS `keyring_url` and HTTPS `repo_line` containing `signed-by=<keyring_path>`; `github` accepts `sha256_url` or `sha256`; `script` accepts `sha256`. The manifest ledger `.installed.json` keeps schema `1.1.0` additive-only, records `installed_at` on first install, `updated_at` only when the installed version changes, and `last_checked_at`/`latest_version` for audits. Inventory probes are read-only and offline, and cached latest-version lookups use a 6-hour TTL overrideable via `ZENCLI_TOOL_CHECK_TTL_SECONDS`. CLI `--check` (and GitHub tool updates) query releases live and refresh the `last_checked_at`/`latest_version` cache in the manifest; `zen doctor` delegates to `--check --all` using a disposable manifest copy so the host `.installed.json` is not mutated.
 
 ---
 
@@ -519,7 +550,8 @@ dotfiles/
 │       ├── mcp-manager.py           # Multi-client JSON/TOML engine
 │       └── mcp-tui.sh               # Pure-Bash interactive dashboard
 ├── scripts/
-│   └── install-tools.sh             # Developer Tools Manager TUI (zen tui)
+│   ├── tools.catalog                # Shared provider-based tool catalog (Linux/WSL + Windows)
+│   └── install-tools.sh             # Developer Tools Manager TUI & CLI (zen tui / zen i)
 ├── enabled.d/                       # Symlinks to active modules (git-ignored)
 └── local/                           # Machine-specific overrides (git-ignored)
     ├── local.env                    # Local environment variables for POSIX
@@ -533,3 +565,5 @@ dotfiles/
 ```bash
 curl -fsSL https://raw.githubusercontent.com/venhdev/zencli/main/uninstall.sh | bash
 ```
+
+Uninstallation removes symlinks/hooks recorded in the manifest plus user-owned managed tool binaries under `$HOME` (for example `~/.local/bin` and `~/.opencode/bin`); system package and APT paths are never removed.

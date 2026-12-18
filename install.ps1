@@ -26,15 +26,39 @@ Write-Host @"
 ============================================================
 "@ -ForegroundColor Cyan
 
-# Initialize Manifest Ledger
-$manifestData = [ordered]@{
-    version = "1.0.0"
-    installed_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-    platform = "windows"
-    shell_hooks = @()
-    symlinks = @()
-    git_includes = @()
-    terminal_configs = @()
+# Initialize/Preserve Manifest Ledger (additive-only schema 1.1.0)
+$manifestFile = "$TargetDir\.installed.json"
+$existingManifest = $null
+if (Test-Path -LiteralPath $manifestFile) {
+    try {
+        $existingManifest = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8 -ErrorAction Stop |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        Write-Warning "Existing manifest could not be parsed; writing a fresh manifest."
+        $existingManifest = $null
+    }
+}
+$installedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+if ($existingManifest -and
+    $null -ne $existingManifest.PSObject.Properties["installed_at"] -and
+    -not [string]::IsNullOrWhiteSpace([string]$existingManifest.installed_at)) {
+    $installedAt = [string]$existingManifest.installed_at
+}
+$manifestData = [ordered]@{}
+if ($existingManifest) {
+    foreach ($prop in $existingManifest.PSObject.Properties) {
+        $manifestData[$prop.Name] = $prop.Value
+    }
+}
+$manifestData["version"] = "1.1.0"
+$manifestData["installed_at"] = $installedAt
+$manifestData["platform"] = "windows"
+$manifestData["shell_hooks"] = @()
+$manifestData["symlinks"] = @()
+$manifestData["git_includes"] = @()
+$manifestData["terminal_configs"] = @()
+if (-not $manifestData.Contains("tools") -or $null -eq $manifestData["tools"]) {
+    $manifestData["tools"] = [pscustomobject]@{}
 }
 
 # 1. Clone or Update Dotfiles Repository
@@ -127,9 +151,24 @@ foreach ($wtDir in $wtCandidates) {
 }
 
 # 5. Persist Installation State Manifest (.installed.json)
-$manifestFile = "$TargetDir\.installed.json"
-$manifestJson = $manifestData | ConvertTo-Json -Depth 5
-Set-Content -Path $manifestFile -Value $manifestJson -Encoding utf8
+$manifestDir = Split-Path -Parent $manifestFile
+if ($manifestDir -and -not (Test-Path -LiteralPath $manifestDir)) {
+    New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null
+}
+$manifestJson = $manifestData | ConvertTo-Json -Depth 10
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$tmpManifest = "$manifestFile.tmp"
+[System.IO.File]::WriteAllText($tmpManifest, $manifestJson, $utf8NoBom)
+if (Test-Path -LiteralPath $manifestFile) {
+    try {
+        Move-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
+    } catch {
+        Copy-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $tmpManifest -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Move-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
+}
 
 Write-Host @"
 

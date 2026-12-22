@@ -73,8 +73,73 @@ for arg in "$@"; do
   esac
 done
 
+_zencli_install_binary() {
+  local bin="${ZENCLI_BIN:-}"
+  if [[ -n "$bin" && -x "$bin" ]]; then
+    return 0
+  fi
+  local os arch asset dest base tmp expected actual
+  case "$(uname -s 2>/dev/null)" in
+    Linux*) os="linux" ;;
+    *)
+      echo "Error: zencli prebuilt binary is available for Linux and Windows; on Windows use PowerShell install.ps1." >&2
+      return 1
+      ;;
+  esac
+  case "$(uname -m 2>/dev/null)" in
+    x86_64|amd64) arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *)
+      echo "Error: unsupported architecture for zencli binary: $(uname -m 2>/dev/null)" >&2
+      return 1
+      ;;
+  esac
+  asset="zencli-${os}-${arch}"
+  base="${ZENCLI_RELEASE_BASE:-https://github.com/venhdev/zencli/releases/latest/download}"
+  dest="$HOME/.local/bin/zencli"
+  mkdir -p "$(dirname "$dest")" || return 1
+  tmp="$(mktemp -d)" || return 1
+  if ! curl -fsSL --connect-timeout 10 --max-time 180 "$base/$asset" -o "$tmp/$asset"; then
+    echo "Error: failed to download zencli binary from $base/$asset" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! curl -fsSL --connect-timeout 10 --max-time 60 "$base/$asset.sha256" -o "$tmp/$asset.sha256"; then
+    echo "Error: failed to download zencli checksum from $base/$asset.sha256" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  expected="$(awk 'NF {print $1; exit}' "$tmp/$asset.sha256" 2>/dev/null | tr -d '\r')"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
+  else
+    echo "Error: sha256sum or shasum is required to verify the zencli binary." >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+    echo "Error: zencli binary checksum mismatch (expected ${expected:-none}, got ${actual:-none})." >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! install -m 755 "$tmp/$asset" "$dest"; then
+    echo "Error: failed to install zencli binary to $dest" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+  if [[ -z "${ZENCLI_BIN:-}" ]]; then
+    ZENCLI_BIN="$dest"
+  fi
+  echo "✔ Installed zencli binary: $dest"
+  return 0
+}
+
 if [[ "${OPT_MODULES[*]}" == "zen" || "${OPT_MODULES[*]}" == "vdots" || "${OPT_MODULES[*]}" == "dtools" || "${OPT_MODULES[*]}" == "tools" ]]; then
-  exec bash "$DIR/scripts/install-tools.sh"
+  _zencli_install_binary || exit 1
+  exec env ZENCLI_TOOLS_CATALOG="$DIR/scripts/tools.catalog" ZEN_MANIFEST="${ZEN_MANIFEST:-$DIR/.installed.json}" "${ZENCLI_BIN:-$HOME/.local/bin/zencli}" tui
 fi
 
 is_worktree_dirty() {
@@ -991,11 +1056,12 @@ write_manifest
 
 # 10. Common CLI Tools (if selected)
 if (( selected[7] )); then
-  if [[ -f "$DIR/scripts/install-tools.sh" ]]; then
+  if _zencli_install_binary; then
+    zencli_bin="${ZENCLI_BIN:-$HOME/.local/bin/zencli}"
     if (( OPT_ALL )); then
-      bash "$DIR/scripts/install-tools.sh" --all
+      ZENCLI_TOOLS_CATALOG="$DIR/scripts/tools.catalog" ZEN_MANIFEST="${ZEN_MANIFEST:-$DIR/.installed.json}" "$zencli_bin" install --all
     else
-      bash "$DIR/scripts/install-tools.sh"
+      ZENCLI_TOOLS_CATALOG="$DIR/scripts/tools.catalog" ZEN_MANIFEST="${ZEN_MANIFEST:-$DIR/.installed.json}" "$zencli_bin" tui
     fi
   fi
 fi

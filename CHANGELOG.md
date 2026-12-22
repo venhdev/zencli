@@ -4,39 +4,36 @@ All notable changes to ZenCLI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] - 2026-12-18
+## [Unreleased] - 2026-12-21
 
 ### Added
 
-- Shared provider-based tool catalog (`scripts/tools.catalog`) consumed by Linux/WSL and Windows with a fixed 11-column schema (`id|cmd|platform|method|desc|homepage|upstream_repo|version_cmd|version_regex|bin_globs|params`).
-- Catalog-driven lifecycle actions for developer tools: `--install`, `--update`, `--remove`, and `--check`, alongside the interactive TUI.
-- Provider lifecycle support for `apt`, `apt_repo`, `github`, `script`, `winget`, and `manual` tools, including real update semantics (APT `--only-upgrade`, GitHub version comparison, installer reruns).
-- Fail-closed verification params in catalog `params`: `keyring_sha256`/`keyring_fingerprint` for `apt_repo`, optional `sha256`/`sha256_url` for GitHub/script artifacts, HTTPS and `signed-by` repository validation.
-- Official signed GitHub CLI APT repository setup for `gh` on Linux/WSL with pinned keyring SHA256.
-- Structured managed-tool probe, verify, update, remove, and check helpers on Windows PowerShell, including `winget` exact install/upgrade/uninstall handling.
-- Manifest ledger helpers with schema `1.1.0`, additive-only field updates, timestamp semantics (`installed_at`, `updated_at`, `last_checked_at`), and cached `latest_version` with a configurable 6-hour TTL.
-- Managed-tool audit output in `zen doctor` and Windows doctor diagnostics.
-- `CHANGELOG.md`.
+- Shared Go provisioning kernel (`cmd/zencli`, `internal/catalog`, `internal/manifest`, `internal/kernel`) with one binary for Linux/WSL and Windows.
+- Minimal cross-platform Bubble Tea TUI (`zen tui`) with list, action menu, confirmation card, winget `user`/`system` scope prompt, terminal-releasing execution, and automatic refresh.
+- Flat 13-column runtime catalog (`scripts/tools.catalog`) with explicit methods `apt`, `winget`, `remote`, and `manual`; one method per tool/platform and no hidden fallback branches.
+- `remote` provider for static/latest HTTPS URL scripts and binaries with optional fail-closed SHA256 verification and simple platform placeholders.
+- `winget` scope selection: catalog declares `user`, `system`, or `user,system`; install prompts for scope, manifest stores it, and update/remove reuse it. `system` scope requires an elevated terminal.
+- Prebuilt release bootstrap: `Makefile`, `scripts/build-release.sh`, `install.sh` and `install.ps1` download and SHA256-verify `zencli-<os>-<arch>` assets; `bin/` and `dist/` are git-ignored.
+- Minimal offline manifest `1.1.0` handling with additive preservation of unknown keys and direct legacy read compatibility.
+- Go unit/integration tests for catalog validation, manifest persistence, kernel adapters, CLI commands, and TUI state transitions.
 
 ### Changed
 
-- `zen i`, `zen rm`, `zen update --all`, and `zen upgrade` now route managed tools through the catalog lifecycle while preserving package-manager fallback for unmanaged names.
-- `zen update --all` refreshes package indexes and audits managed tool state via the installer instead of reading a hardcoded manifest path.
-- `zen upgrade --all` upgrades system packages and updates installed managed developer tools.
-- `install.sh` and `install.ps1` now persist additive-only `1.1.0` manifests using atomic, BOM-free writes while preserving existing tools, timestamps, and unknown keys.
-- `uninstall.sh` removes only user-owned managed tool binaries and rejects traversal/symlinked-parent escapes.
-- README documents lifecycle actions, verification parameters, cache behavior, Linux/Windows routing, doctor non-mutation, and uninstall scope.
-- TUI update flows retain transparency/confirmation cards and the zero-fork render loop.
+- `zen i`, `zen rm`, `zen update --all`, `zen upgrade`, and `zen doctor` now route managed tools through the Go kernel; shell/PowerShell wrappers remain thin launchers and retain package-manager commands for unmanaged names.
+- `scripts/tools.catalog` schema migrated to `id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases`.
+- `install.sh`, `install.ps1`, and `uninstall.sh` updated for Go binary bootstrap and `remote`/scope-aware manifest records.
+- README updated for the Go TUI and flat catalog; architecture, ADR-003 TUI invariants, and core interaction contracts consolidated into ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`.
+- Tool catalog rows now use explicit APT packages where available (`rg`/ripgrep, `lazygit`, `gh`, `go`/golang-go), and remote script/binary rows where needed.
+
+### Removed
+
+- Legacy Bash developer-tools engine/TUI (`scripts/install-tools.sh`).
+- Legacy PowerShell catalog/provider/manifest implementation and Windows TUI gap.
+- `apt_repo` method, keyring/repository line management, `github` release-specific provider, and cached `latest_version`/TTL logic.
 
 ### Fixed
 
-- Manifest cache parsing no longer shifts fields when `latest_version` is empty.
-- Manifest flush now handles missing parent directories, lock acquisition, and failures without silently continuing.
-- CLI rejects unknown tool targets and malformed action invocations with non-zero exit codes; manual updates report non-success.
-- Version extraction no longer leaks the legacy `ok` fallback into probe/update decisions.
-- GitHub updates resolve the latest version once before downloading.
-- Catalog validation enforces header/column/field/param parity between Bash and PowerShell, including case-sensitive verification params.
-- Corrected `lazygit` GitHub release asset naming to `Linux` and documented `remove_paths` and `{deb_arch}` placeholders.
-- Fixed `winget` not-installed/no-update exit-code handling and script provider `bin_dir`/`args`/`remove_paths` behavior.
-- Doctor audits run against a disposable manifest copy so the host `.installed.json` is never mutated.
-- Binary glob resolution no longer stops at the first directory hit when removing or resolving tools.
+- Manifest writes are atomic and locked, preserving unknown top-level and per-tool keys.
+- Manual tools no longer pretend to have update/remove lifecycles.
+- Winget exact install/upgrade/uninstall commands carry explicit scope and fail clearly without admin for `system`.
+- Uninstall path containment preserves files outside `$HOME` and removes new `remote` user binaries safely.

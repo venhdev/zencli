@@ -80,9 +80,10 @@ for git_inc in data.get("git_includes", []):
 home_root = os.path.abspath(os.path.expanduser("~"))
 home_real = os.path.realpath(home_root)
 local_bin_prefix = os.path.join(home_root, ".local", "bin") + os.sep
-user_origins = {"github", "script", "zip"}
+user_sources = {"github", "script", "zip", "remote"}
 for tool_name, tool_data in data.get("tools", {}).items():
     origin = tool_data.get("origin")
+    method = tool_data.get("method")
     raw_path = tool_data.get("binary_path") or ""
     if not raw_path:
         continue
@@ -92,7 +93,7 @@ for tool_name, tool_data in data.get("tools", {}).items():
     parent_real = os.path.realpath(os.path.dirname(bin_path))
     if parent_real != home_real and not parent_real.startswith(home_real + os.sep):
         continue
-    if origin in user_origins or bin_path.startswith(local_bin_prefix):
+    if origin in user_sources or method in user_sources or bin_path.startswith(local_bin_prefix):
         if os.path.islink(bin_path) or os.path.isfile(bin_path):
             try:
                 os.remove(bin_path)

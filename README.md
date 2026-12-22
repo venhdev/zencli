@@ -296,89 +296,35 @@ open_target https://github.com    # Open URL in default browser
 
 ---
 
-## 6. zen: Unified Ecosystem Gateway & Package Manager
+## 6. zen: Unified Ecosystem Gateway & Managed Tool Provisioner
 
 `🏷️ [Cross-Platform]` **`zen [command] [arguments...]`** *(ZenCLI Gateway)*
-Unified command gateway and workstation orchestrator managing system packages, developer tools, ecosystem diagnostics, and shortcut catalogs:
+Unified command gateway and workstation orchestrator. Managed developer tools use one shared Go kernel and minimal TUI on Linux/WSL and Windows. The kernel does not manage package repositories or fallback chains: each catalog row declares one explicit method, source, target, and scope.
 
 ```bash
-# 1. Interactive Developer Tools TUI (zen tui)
+# 1. Minimal interactive tool TUI (Linux/WSL and Windows)
 zen tui
 
-# 2. Headless Developer Tool Provisioning
-zen i --all                 # Batch install missing managed tools (git, curl, jq, rg, lazygit, uv, zenf, go, gh, codex, claude, opencode, agy)
-zen i gh                    # Install GitHub CLI from the official signed APT repository (not the distro package)
-zen i codex                 # Install OpenAI Codex CLI via the official installer to ~/.local/bin
-zen i claude                # Install Anthropic Claude Code CLI via the official installer
-zen i opencode              # Install OpenCode CLI via the official installer (~/.opencode/bin)
-zen i agy                   # Install Google Antigravity CLI via the official installer
-zen i zenforge              # Install official pre-built zenf to ~/.local/bin
-zen i zenforge -s <path>    # Audit requirements, build from source & install
-zen i ripgrep lazygit       # Install package(s) or tools (shorthand: ins)
-zen rm jq                   # Uninstall package(s) or managed tool(s)
-./scripts/install-tools.sh --check --all    # Audit state (installed/outdated/missing/verify; updates latest cache)
-./scripts/install-tools.sh --update gh      # Update one managed tool via its provider
-./scripts/install-tools.sh --remove rg      # Remove one managed tool
-./scripts/install-tools.sh --help           # All lifecycle actions (--install/--update/--remove/--check)
-
-# 3. Safe Repository Updates & Upgrades
-zen update                  # Refresh package manager indexes
-zen update --all            # Refresh package indexes + audit managed tool state (no installs)
-zen upgrade --all           # Upgrade system packages AND installed managed developer tools
+# 2. Headless managed tool provisioning
+zen i --all                 # Install missing managed tools
+zen i gh                    # Install GitHub CLI via APT (Linux) or winget (Windows)
+zen i rg lazygit            # Install managed tool(s); aliases and package names match
+zen i codex claude          # Run official remote installers to user-space targets
+zen i opencode              # Remote script on Linux/WSL; shows manual instructions on Windows
+zen i zenforge              # Alias for zenf (manual instructions)
+zen rm jq                   # Remove package/tool via its configured method
+zen update --all            # Refresh package indexes + local managed tool audit (offline)
+zen upgrade --all           # Upgrade system packages AND installed managed tools
 zen upgrade system          # Upgrade system package manager only
-zen upgrade gh              # Update a managed tool via its provider (unmanaged names keep install fallback)
+zen upgrade gh              # Update a managed tool using its stored method/scope
 
-# 4. Ecosystem Health Doctor & Diagnostics
+# 3. Ecosystem health
 zen doctor                  # Audit OS, shell hooks, symlinks, git invariants, and tools
-
-# 5. Dotfiles Alias Directory & Search
-zen ali                     # Formatted list of all dotfiles shortcuts & aliases
-zen ali git                 # Search aliases matching keyword 'git'
-
-# 6. Agent Skills & MCP Orchestrator
-zen ski [source]            # Add agent skill(s) from GitHub, URL, or local path
-zen skiv [options]          # Personal skills from venhdev/zenforge (auto-targets .agents/skills)
-zen skiup                   # Update project skills according to lockfile (-p -y)
-zen ski update [skills...]  # Update all (or named) installed skills
-zen ski rm <skill...>       # Remove installed skill(s)
-zen ski ls [-g]             # List installed skills (project or global)
-
-zen mcp status              # Audit MCP status for AI clients (opencode, agy, claude, codex, cursor)
-zen mcp tui                 # Launch interactive Native Bash TUI Dashboard (alias: zmcp tui)
-zen mcp clients             # List supported AI clients & canonical config paths (alias: list, ls)
-zen mcp presets             # List built-in 1-click server presets (sqlite, github, fetch, etc.)
-zen mcp add sqlite          # Wire built-in preset to all installed AI clients
-zen mcp add sqlite -s my-db # Wire preset with custom config server key
-zen mcp add custom -- <cmd> # Generic double-dash pass-through to wire arbitrary MCP server
-zen mcp setup <client>      # Wire AI client to local stdio zenf MCP workspace (default: default)
-zen mcp setup --all         # Wire all supported AI clients to zenf MCP
-zen mcp rm <client>         # Remove MCP server configuration from client
-
-# 7. Modular Dotfiles Provisioning
-zen setup [modules...]      # Re-run modular dotfiles installer (replaces insdf)
-zen sync                    # Git pull dotfiles repository & re-apply configurations
 ```
 
-On Windows (PowerShell), `zen i` provisions managed tools via their official installers, archives, or winget, while `zen rm` and `zen upgrade` route through the same catalog lifecycle:
+Managed tool commands are implemented by the shared Go binary (`cmd/zencli`, `internal/catalog`, `internal/manifest`, `internal/kernel`, `internal/tui`). Shell and PowerShell wrappers only classify managed targets and keep existing package-manager commands for unmanaged names. The runtime catalog is `scripts/tools.catalog`; local development uses `make build` (`bin/zencli`), `make test`, or `make cross`.
 
-```powershell
-zen i --all                 # Install all missing managed tools
-zen i claude                # https://claude.ai/install.ps1
-zen i codex                 # https://chatgpt.com/codex/install.ps1
-zen i agy                   # https://antigravity.google/cli/install.ps1
-zen i opencode              # Shows the official WSL/Git Bash installer instructions
-zen i gh                    # GitHub CLI via winget (GitHub.cli)
-zen upgrade gh              # winget upgrade --id GitHub.cli --exact
-zen upgrade --all           # System packages + installed managed tools
-zen rm gh                   # winget uninstall --id GitHub.cli --exact
-zen update                  # Refresh package indexes only
-zen update --all            # Refresh indexes + audit managed tools
-zen upgrade system          # System package manager only
-```
-
-Managed tools and install methods are declared in the shared catalog `scripts/tools.catalog`, consumed by both Linux/WSL (`scripts/install-tools.sh`) and Windows (`powershell/core/00-PlatformShims.ps1`). Each row uses the columns `id|cmd|platform|method|desc|homepage|upstream_repo|version_cmd|version_regex|bin_globs|params`. Supported providers are `apt`, `apt_repo`, `github`, `script`, `winget`, and `manual`; adding a tool or alternate install method means adding a catalog row with the provider’s required `params` (no per-tool branches in the engine or TUI). Catalog validation fails closed on missing headers, wrong column counts, unknown platforms/methods, duplicate `id|platform` rows, malformed params, and missing required provider params.
-
-Provider verification params are declared in `params` and never silently bypassed when present: `apt_repo` requires `keyring_sha256` (and optional `keyring_fingerprint`) plus an HTTPS `keyring_url` and HTTPS `repo_line` containing `signed-by=<keyring_path>`; `github` accepts `sha256_url` or `sha256`; `script` accepts `sha256`. The manifest ledger `.installed.json` keeps schema `1.1.0` additive-only, records `installed_at` on first install, `updated_at` only when the installed version changes, and `last_checked_at`/`latest_version` for audits. Inventory probes are read-only and offline, and cached latest-version lookups use a 6-hour TTL overrideable via `ZENCLI_TOOL_CHECK_TTL_SECONDS`. CLI `--check` (and GitHub tool updates) query releases live and refresh the `last_checked_at`/`latest_version` cache in the manifest; `zen doctor` delegates to `--check --all` using a disposable manifest copy so the host `.installed.json` is not mutated.
+System boundaries, catalog schema, manifest fields, method semantics, TUI flow, release assets, and version locks are owned by ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`. Read that resource before changing provisioning behavior.
 
 ---
 
@@ -549,9 +495,12 @@ dotfiles/
 │       ├── module.sh                # Shell module and alias (zmcp)
 │       ├── mcp-manager.py           # Multi-client JSON/TOML engine
 │       └── mcp-tui.sh               # Pure-Bash interactive dashboard
+├── cmd/zencli/                      # Shared Go binary entrypoint (TUI + CLI)
+├── internal/                        # Shared Go catalog, manifest, kernel, TUI packages
 ├── scripts/
-│   ├── tools.catalog                # Shared provider-based tool catalog (Linux/WSL + Windows)
-│   └── install-tools.sh             # Developer Tools Manager TUI & CLI (zen tui / zen i)
+│   ├── build-release.sh             # Cross-compile release binaries + SHA256 files
+│   └── tools.catalog                # Flat managed tool catalog (Linux/WSL + Windows)
+├── Makefile                         # build / test / vet / cross / clean
 ├── enabled.d/                       # Symlinks to active modules (git-ignored)
 └── local/                           # Machine-specific overrides (git-ignored)
     ├── local.env                    # Local environment variables for POSIX

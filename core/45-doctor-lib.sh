@@ -143,51 +143,44 @@ except Exception:
   # [4/5] Managed Developer Toolchain Ledger (.installed.json)
   # ----------------------------------------------------------------------------
   printf "\n${c_bold}[4/5] Managed Developer Toolchain Ledger${c_reset}\n"
-  local tool_installer="$dotfiles_root/scripts/install-tools.sh"
-  if [[ -f "$tool_installer" ]]; then
-    # Run --check against a disposable manifest copy so doctor never mutates
-    # the host ledger while the installer refreshes its latest-version cache.
-    local tool_tmp_dir tool_manifest tool_report="" tool_rc=0
-    tool_tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/zen-doctor-tools.XXXXXX" 2>/dev/null || mktemp -d 2>/dev/null || true)"
-    if [[ -z "$tool_tmp_dir" ]]; then
-      printf "  ${c_red}✖${c_reset} Unable to create isolated manifest copy for tool audit\n"
-      tool_rc=1
-    else
-      tool_manifest="$tool_tmp_dir/.installed.json"
-      if [[ -f "$manifest_file" ]]; then
-        cp "$manifest_file" "$tool_manifest" 2>/dev/null || true
+  local tool_bin="${ZENCLI_BIN:-}"
+  if [[ -z "$tool_bin" ]]; then
+    local tool_candidate
+    for tool_candidate in "$dotfiles_root/bin/zencli" "$HOME/.local/bin/zencli"; do
+      if [[ -x "$tool_candidate" ]]; then
+        tool_bin="$tool_candidate"
+        break
       fi
-      tool_report="$(ZEN_MANIFEST="$tool_manifest" bash "$tool_installer" --check --all 2>&1)" || tool_rc=$?
-      rm -rf "$tool_tmp_dir"
-    fi
-    local tline outdated_tools=0 missing_tools=0 verify_issues=0 manual_tools=0
+    done
+  fi
+  if [[ -n "$tool_bin" && -x "$tool_bin" ]]; then
+    local tool_catalog tool_manifest tool_report="" tool_rc=0
+    tool_catalog="${ZENCLI_TOOLS_CATALOG:-$dotfiles_root/scripts/tools.catalog}"
+    tool_manifest="${ZEN_MANIFEST:-$manifest_file}"
+    tool_report="$(ZENCLI_TOOLS_CATALOG="$tool_catalog" ZEN_MANIFEST="$tool_manifest" "$tool_bin" check --all 2>&1)" || tool_rc=$?
+    local tline missing_tools=0 manual_tools=0 verify_issues=0
     if [[ -n "$tool_report" ]]; then
       while IFS= read -r tline; do
         printf "  %s\n" "$tline"
         case "$tline" in
-          *" OUTDATED "*) outdated_tools=$((outdated_tools + 1)) ;;
-          *" MISSING "*) missing_tools=$((missing_tools + 1)) ;;
-          *" REPO-UNCONFIGURED "*|*" verify=missing"*|*" VERIFY-ERROR "*) verify_issues=$((verify_issues + 1)) ;;
-          *" MANUAL "*) manual_tools=$((manual_tools + 1)) ;;
+          *" missing "*) missing_tools=$((missing_tools + 1)) ;;
+          *" manual "*) manual_tools=$((manual_tools + 1)) ;;
+          *" error "*) verify_issues=$((verify_issues + 1)) ;;
         esac
       done <<< "$tool_report"
     fi
-    if (( tool_rc != 0 )); then
-      printf "  ${c_red}✖${c_reset} Catalog check failed (exit %d)\n" "$tool_rc"
-      ((fail_count++))
-    elif (( verify_issues > 0 )); then
-      printf "  ${c_red}✖${c_reset} %d managed tool verification issue(s) detected (run 'zen i <tool>' to repair)\n" "$verify_issues"
+    if (( tool_rc != 0 || verify_issues > 0 )); then
+      printf "  ${c_red}✖${c_reset} Managed tool check reported errors\n"
       ((fail_count++))
     else
       ((pass_count++))
     fi
-    if (( outdated_tools > 0 || missing_tools > 0 || manual_tools > 0 )); then
-      printf "  ${c_yellow}⚠${c_reset} Tool state: %d outdated, %d missing, %d manual (run 'zen upgrade --all' or 'zen i --all')\n" \
-        "$outdated_tools" "$missing_tools" "$manual_tools"
+    if (( missing_tools > 0 || manual_tools > 0 )); then
+      printf "  ${c_yellow}⚠${c_reset} Tool state: %d missing, %d manual\n" "$missing_tools" "$manual_tools"
       ((warn_count++))
     fi
   else
-    printf "  ${c_yellow}⚠${c_reset} Tool installer not found at %s\n" "$tool_installer"
+    printf "  ${c_yellow}⚠${c_reset} zencli binary not found; run 'zen setup' or set ZENCLI_BIN\n"
     ((warn_count++))
   fi
 

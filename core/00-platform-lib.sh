@@ -756,13 +756,7 @@ zencli() {
       ;;
 
     tui)
-      local installer="$dotfiles_root/scripts/install-tools.sh"
-      if [[ -f "$installer" ]]; then
-        bash "$installer"
-      else
-        echo "Error: Developer tools installer not found at $installer" >&2
-        return 1
-      fi
+      _zen_go_cmd tui
       ;;
 
     migrate)
@@ -889,13 +883,7 @@ zencli() {
       ;;
 
     --all|-a)
-      local installer="$dotfiles_root/scripts/install-tools.sh"
-      if [[ -f "$installer" ]]; then
-        bash "$installer" --all
-      else
-        echo "Error: Developer tools installer not found at $installer" >&2
-        return 1
-      fi
+      _zen_go_cmd install --all
       ;;
 
     -v|--version|version|ver)
@@ -914,276 +902,87 @@ zencli() {
   esac
 }
 
-# ==============================================================================
-# ZENFORGE INSTALLER (Production Pre-built & Local Source Build)
-# ==============================================================================
-_zen_install_zenforge() {
-  local source_path=""
-  local requested_ver=""
-
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --source|-s|--src)
-        source_path="$2"
-        shift 2
-        ;;
-      --version|-v)
-        requested_ver="$2"
-        shift 2
-        ;;
-      -h|--help)
-        cat <<'EOF'
-Usage:
-  zen i zenforge                      Download & install latest official pre-built binary
-  zen i zenforge --version <v>        Install specific GitHub release version
-  zen i zenforge --source <path>      Verify requirements, build from source & install
-
-Options:
-  -s, --source <path>   Path to local zenforge repository (contains apps/daemon)
-  -v, --version <v>     Specific version tag to download (e.g. 0.2.1)
-EOF
-        return 0
-        ;;
-      *)
-        echo "❌ Unknown option for zenforge installer: '$1'" >&2
-        echo "Run 'zen i zenforge --help' for usage." >&2
-        return 1
-        ;;
-    esac
-  done
-
-  # ----------------------------------------------------------------------------
-  # Chế độ 1: Build từ Local Source Path (Explicit Developer Mode)
-  # ----------------------------------------------------------------------------
-  if [[ -n "$source_path" ]]; then
-    # Normalize absolute path
-    if [[ ! -d "$source_path" ]]; then
-      echo "❌ Error: Specified source directory does not exist: $source_path" >&2
-      return 1
-    fi
-    local abs_src
-    abs_src="$(cd "$source_path" && pwd -P)"
-
-    local daemon_dir="$abs_src/apps/daemon"
-    local web_dir="$abs_src/apps/web"
-
-    if [[ ! -d "$daemon_dir" || ! -f "$daemon_dir/go.mod" ]]; then
-      echo "❌ Error: '$abs_src' is not a valid ZenForge repository." >&2
-      echo "   Missing required directory: apps/daemon/ with go.mod" >&2
-      return 1
-    fi
-
-    # Preflight Check Toolchains
-    local missing=()
-    command -v go >/dev/null 2>&1 || missing+=("go (>= 1.24)")
-    command -v make >/dev/null 2>&1 || missing+=("make")
-    if ! command -v pnpm >/dev/null 2>&1 && ! command -v npm >/dev/null 2>&1; then
-      missing+=("pnpm or npm")
-    fi
-
-    local go_ver="not found"
-    if command -v go >/dev/null 2>&1; then
-      go_ver="$(go version 2>/dev/null | awk '{print $3}')"
-    fi
-
-    local node_pkg_mgr="none"
-    if command -v pnpm >/dev/null 2>&1; then
-      node_pkg_mgr="pnpm ($(pnpm --version 2>/dev/null))"
-    elif command -v npm >/dev/null 2>&1; then
-      node_pkg_mgr="npm ($(npm --version 2>/dev/null))"
-    fi
-
-    echo "────────────────────────────────────────────────────────────────────────"
-    echo " [ZENFORGE LOCAL SOURCE BUILD AUDIT]"
-    echo " • Source Path  : $abs_src"
-    echo " • Daemon Mod   : $daemon_dir"
-    echo " • Go Toolchain : $go_ver"
-    echo " • Web Manager  : $node_pkg_mgr"
-    echo " • Target Path  : $HOME/.local/bin/zenf"
-    echo "────────────────────────────────────────────────────────────────────────"
-
-    if ((${#missing[@]} > 0)); then
-      echo "❌ Preflight failed! Missing required build toolchain(s):" >&2
-      for m in "${missing[@]}"; do
-        echo "   - $m" >&2
-      done
-      echo "💡 Please install missing tools before building from source." >&2
-      return 1
-    fi
-
-    local confirm=""
-    if [[ -t 0 ]]; then
-      read -r -p "Proceed to build and install zenf to ~/.local/bin? [y/N]: " confirm
-    else
-      read -r confirm || confirm="n"
-    fi
-    case "$confirm" in
-      [yY]|[yY][eE][sS]) ;;
-      *)
-        echo "[-] Build canceled by user."
-        return 0
-        ;;
-    esac
-
-    echo "==> Building ZenForge single-binary control plane (daemon + embedded web)..."
-    if (cd "$daemon_dir" && make build); then
-      local bin_src="$daemon_dir/bin/zenf"
-      [[ ! -f "$bin_src" && -f "$daemon_dir/bin/zenfd" ]] && bin_src="$daemon_dir/bin/zenfd"
-      if [[ -f "$bin_src" ]]; then
-        mkdir -p "$HOME/.local/bin"
-        install -m 755 "$bin_src" "$HOME/.local/bin/zenf"
-        rm -f "$HOME/.local/bin/zenfd"
-        echo "  ✔ Successfully installed: $HOME/.local/bin/zenf"
-        "$HOME/.local/bin/zenf" --version 2>/dev/null || true
-        return 0
-      else
-        echo "❌ Build artifact not found in $daemon_dir/bin/." >&2
-        return 1
-      fi
-    else
-      echo "❌ Build failed inside $daemon_dir." >&2
-      return 1
-    fi
-  fi
-
-  # ----------------------------------------------------------------------------
-  # Chế độ 2: Tải Pre-built Binary từ GitHub Release (Production Zero-Build)
-  # ----------------------------------------------------------------------------
-  local repo="venhdev/zenforge"
-  local os_type
-  case "$(uname -s 2>/dev/null)" in
-    Linux*)   os_type="linux" ;;
-    Darwin*)  os_type="darwin" ;;
-    MINGW*|MSYS*|CYGWIN*) os_type="windows" ;;
-    *)        os_type="linux" ;;
-  esac
-
-  local arch_type
-  case "$(uname -m 2>/dev/null)" in
-    x86_64|amd64)   arch_type="amd64" ;;
-    aarch64|arm64)  arch_type="arm64" ;;
-    *)              arch_type="amd64" ;;
-  esac
-
-  echo "==> Resolving ZenForge release from GitHub (${repo})..."
-  local ver="$requested_ver"
-  if [[ -z "$ver" ]]; then
-    ver="$(curl -s --connect-timeout 4 "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null | grep -Po '"tag_name":\s*"\K[^"]*' || true)"
-    if [[ -z "$ver" ]]; then
-      local redirect_url
-      redirect_url="$(curl -sI --connect-timeout 4 "https://github.com/${repo}/releases/latest" 2>/dev/null | grep -i '^location:' | awk '{print $2}' | tr -d '\r\n' || true)"
-      if [[ "$redirect_url" =~ /tag/([^/]+)$ ]]; then
-        ver="${BASH_REMATCH[1]}"
-      fi
-    fi
-  fi
-
-  ver="${ver#v}"
-  if [[ -z "$ver" || "$ver" == "unknown" ]]; then
-    echo "❌ Error: Unable to resolve latest release version from https://github.com/${repo}/releases." >&2
-    return 1
-  fi
-
-  local ext="tar.gz"
-  [[ "$os_type" == "windows" ]] && ext="zip"
-  # Try zenf first, fallback to zenfd for older releases
-  local asset_name="zenf_${ver}_${os_type}_${arch_type}.${ext}"
-  local download_url="https://github.com/${repo}/releases/download/v${ver}/${asset_name}"
-  if ! curl -sI --connect-timeout 3 --fail "$download_url" >/dev/null 2>&1; then
-    asset_name="zenfd_${ver}_${os_type}_${arch_type}.${ext}"
-    download_url="https://github.com/${repo}/releases/download/v${ver}/${asset_name}"
-  fi
-
-  echo "────────────────────────────────────────────────────────────────────────"
-  echo " [ZENFORGE OFFICIAL PRE-BUILT BINARY]"
-  echo " • Repository   : https://github.com/${repo}"
-  echo " • Version      : v${ver}"
-  echo " • Platform     : ${os_type}/${arch_type}"
-  echo " • Asset        : ${asset_name}"
-  echo " • Target Path  : $HOME/.local/bin/zenf"
-  echo "────────────────────────────────────────────────────────────────────────"
-
-  local tmp_dir
-  tmp_dir="$(mktemp -d)"
-  echo "==> Downloading ${download_url}..."
-  if ! curl -sL --fail "$download_url" -o "$tmp_dir/$asset_name"; then
-    echo "❌ Download failed for ${download_url}" >&2
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-
-  echo "==> Extracting and installing to $HOME/.local/bin/zenf..."
-  if [[ "$ext" == "tar.gz" ]]; then
-    tar -xzf "$tmp_dir/$asset_name" -C "$tmp_dir"
-  else
-    unzip -q "$tmp_dir/$asset_name" -d "$tmp_dir"
-  fi
-
-  local extracted_bin=""
-  for cand in "$tmp_dir/zenf" "$tmp_dir/zenfd" "$tmp_dir/zenf.exe" "$tmp_dir/zenfd.exe"; do
-    if [[ -f "$cand" ]]; then
-      extracted_bin="$cand"
-      break
-    fi
-  done
-
-  if [[ -z "$extracted_bin" ]]; then
-    extracted_bin="$(find "$tmp_dir" -type f \( -name "zenf*" -o -name "zenfd*" \) ! -name "*.tar.gz" ! -name "*.zip" | head -n 1)"
-  fi
-
-  if [[ -n "$extracted_bin" && -f "$extracted_bin" ]]; then
-    mkdir -p "$HOME/.local/bin"
-    install -m 755 "$extracted_bin" "$HOME/.local/bin/zenf"
-    rm -f "$HOME/.local/bin/zenfd"
-    rm -rf "$tmp_dir"
-    echo "  ✔ Successfully installed: $HOME/.local/bin/zenf"
-    "$HOME/.local/bin/zenf" --version 2>/dev/null || true
-    echo "✅ ZenForge (zenf) is ready to use."
-    return 0
-  else
-    echo "❌ Could not find extracted binary in release package." >&2
-    rm -rf "$tmp_dir"
-    return 1
-  fi
-}
-
 # zen: Terminal shorthand alias/wrapper for zencli
 zen() {
   zencli "$@"
 }
 
-_zen_tool_is_catalog_managed() {
-  local name="${1:-}"
-  [[ -n "$name" ]] || return 1
-  local root catalog platform
+_zen_go_bin() {
+  local root candidate
   root="$(_get_dotfiles_root)"
-  catalog="${ZENCLI_TOOLS_CATALOG:-$root/scripts/tools.catalog}"
-  platform="${ZENCLI_TOOLS_PLATFORM:-linux}"
-  [[ -f "$catalog" ]] || return 1
-  awk -F'|' -v name="$name" -v platform="$platform" '
-    BEGIN { name = tolower(name); found = 0 }
-    {
-      gsub(/\r/, "")
-      if ($0 ~ /^#/ || $0 ~ /^[[:space:]]*$/) next
-      if ($1 == "id" && $2 == "cmd") next
-      if ($3 == platform) {
-        if (tolower($1) == name || tolower($2) == name) found = 1
-        n = split($11, parts, ";")
-        for (i = 1; i <= n; i++) {
-          if (parts[i] ~ /^pkg=/) {
-            v = substr(parts[i], 5)
-            if (tolower(v) == name) found = 1
-          } else if (parts[i] ~ /^aliases=/) {
-            m = split(substr(parts[i], 9), al, ",")
-            for (j = 1; j <= m; j++) {
-              if (tolower(al[j]) == name) found = 1
-            }
-          }
-        }
-      }
-    }
-    END { exit(found ? 0 : 1) }
-  ' "$catalog"
+  local -a candidates=()
+  [[ -n "${ZENCLI_BIN:-}" ]] && candidates+=("$ZENCLI_BIN")
+  candidates+=("$root/bin/zencli" "$HOME/.local/bin/zencli")
+  for candidate in "${candidates[@]}"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_zen_go_env_run() {
+  local bin="$1"
+  shift
+  local catalog manifest
+  catalog="${ZENCLI_TOOLS_CATALOG:-$(_get_dotfiles_root)/scripts/tools.catalog}"
+  manifest="${ZEN_MANIFEST:-$(_get_manifest_path)}"
+  ZENCLI_TOOLS_CATALOG="$catalog" ZEN_MANIFEST="$manifest" "$bin" "$@"
+}
+
+_zen_go_cmd() {
+  local bin
+  if ! bin="$(_zen_go_bin)"; then
+    echo "Error: zencli binary not found. Run 'zen setup' or 'make build', or set ZENCLI_BIN." >&2
+    return 1
+  fi
+  _zen_go_env_run "$bin" "$@"
+}
+
+_zen_go_match_bin() {
+  local bin="$1" name="$2" catalog
+  catalog="${ZENCLI_TOOLS_CATALOG:-$(_get_dotfiles_root)/scripts/tools.catalog}"
+  ZENCLI_TOOLS_CATALOG="$catalog" "$bin" match "$name" >/dev/null 2>&1
+}
+
+_zen_partition_args() {
+  # Sets _ZEN_GO_OPTS, _ZEN_MANAGED, _ZEN_UNMANAGED globals.
+  local bin="$1"
+  shift
+  _ZEN_GO_OPTS=()
+  _ZEN_MANAGED=()
+  _ZEN_UNMANAGED=()
+  local arg
+  while [[ $# -gt 0 ]]; do
+    arg="$1"
+    case "$arg" in
+      --scope)
+        if [[ $# -lt 2 ]]; then
+          echo "Error: --scope requires user or system." >&2
+          return 1
+        fi
+        _ZEN_GO_OPTS+=("$arg" "$2")
+        shift 2
+        ;;
+      --scope=*)
+        _ZEN_GO_OPTS+=("$arg")
+        shift
+        ;;
+      -y|--yes)
+        shift
+        ;;
+      *)
+        if _zen_go_match_bin "$bin" "$arg"; then
+          _ZEN_MANAGED+=("$arg")
+        else
+          _ZEN_UNMANAGED+=("$arg")
+        fi
+        shift
+        ;;
+    esac
+  done
+  return 0
 }
 
 _zen_cmd_install() {
@@ -1192,53 +991,35 @@ _zen_cmd_install() {
     echo
     echo "Usage:" >&2
     echo "  zen i <pkg...>                     Install system package(s) or managed tool(s)" >&2
-    echo "  zen i zenforge                     Install official pre-built zenf to ~/.local/bin" >&2
-    echo "  zen i zenforge --source <path>     Audit requirements, build from source & install" >&2
-    echo "  zen i --all                        Batch install all missing managed tools" >&2
+    echo "  zen i --all                        Install missing managed tools" >&2
+    echo "  zen i gh                           Install a managed tool via catalog method" >&2
     return 1
   fi
 
   if [[ "$1" == "--all" || "$1" == "-a" ]]; then
-    local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
-    bash "$installer" --all
+    _zen_go_cmd install --all
     return $?
   fi
 
-  if [[ "$1" == "zenforge" || "$1" == "zenf" || "$1" == "zenfd" ]]; then
-    shift
-    _zen_install_zenforge "$@"
-    return $?
+  local bin
+  if ! bin="$(_zen_go_bin)"; then
+    echo "Error: zencli binary not found. Run 'zen setup' or 'make build', or set ZENCLI_BIN." >&2
+    return 1
   fi
-
-  local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
-  local -a managed=() unmanaged=()
-  local arg
-  for arg in "$@"; do
-    if _zen_tool_is_catalog_managed "$arg"; then
-      managed+=("$arg")
-    else
-      unmanaged+=("$arg")
-    fi
-  done
-
+  _zen_partition_args "$bin" "$@" || return 1
   local managed_rc=0 unmanaged_rc=0
-  if (( ${#managed[@]} > 0 )); then
-    if [[ -f "$installer" ]]; then
-      bash "$installer" --install "${managed[@]}" || managed_rc=$?
+  if (( ${#_ZEN_MANAGED[@]} > 0 )); then
+    if (( ${#_ZEN_GO_OPTS[@]} > 0 )); then
+      _zen_go_env_run "$bin" install "${_ZEN_GO_OPTS[@]}" "${_ZEN_MANAGED[@]}" || managed_rc=$?
     else
-      echo "Error: Developer tools installer not found at $installer" >&2
-      managed_rc=1
+      _zen_go_env_run "$bin" install "${_ZEN_MANAGED[@]}" || managed_rc=$?
     fi
   fi
-  if (( ${#unmanaged[@]} > 0 )); then
-    _zen_package_action "install" "${unmanaged[@]}" || unmanaged_rc=$?
+  if (( ${#_ZEN_UNMANAGED[@]} > 0 )); then
+    _zen_package_action "install" "${_ZEN_UNMANAGED[@]}" || unmanaged_rc=$?
   fi
-  if (( managed_rc != 0 )); then
-    return "$managed_rc"
-  fi
-  if (( unmanaged_rc != 0 )); then
-    return "$unmanaged_rc"
-  fi
+  (( managed_rc != 0 )) && return "$managed_rc"
+  (( unmanaged_rc != 0 )) && return "$unmanaged_rc"
   return 0
 }
 
@@ -1250,35 +1031,25 @@ _zen_cmd_remove() {
     echo "  zen rm <pkg...>      Uninstall package(s) or managed tool(s)" >&2
     return 1
   fi
-  local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
-  local -a managed=() unmanaged=()
-  local arg
-  for arg in "$@"; do
-    if _zen_tool_is_catalog_managed "$arg"; then
-      managed+=("$arg")
-    else
-      unmanaged+=("$arg")
-    fi
-  done
-
+  local bin
+  if ! bin="$(_zen_go_bin)"; then
+    echo "Error: zencli binary not found. Run 'zen setup' or 'make build', or set ZENCLI_BIN." >&2
+    return 1
+  fi
+  _zen_partition_args "$bin" "$@" || return 1
   local managed_rc=0 unmanaged_rc=0
-  if (( ${#managed[@]} > 0 )); then
-    if [[ -f "$installer" ]]; then
-      bash "$installer" --remove "${managed[@]}" || managed_rc=$?
+  if (( ${#_ZEN_MANAGED[@]} > 0 )); then
+    if (( ${#_ZEN_GO_OPTS[@]} > 0 )); then
+      _zen_go_env_run "$bin" remove "${_ZEN_GO_OPTS[@]}" "${_ZEN_MANAGED[@]}" || managed_rc=$?
     else
-      echo "Error: Developer tools installer not found at $installer" >&2
-      managed_rc=1
+      _zen_go_env_run "$bin" remove "${_ZEN_MANAGED[@]}" || managed_rc=$?
     fi
   fi
-  if (( ${#unmanaged[@]} > 0 )); then
-    _zen_package_action "remove" "${unmanaged[@]}" || unmanaged_rc=$?
+  if (( ${#_ZEN_UNMANAGED[@]} > 0 )); then
+    _zen_package_action "remove" "${_ZEN_UNMANAGED[@]}" || unmanaged_rc=$?
   fi
-  if (( managed_rc != 0 )); then
-    return "$managed_rc"
-  fi
-  if (( unmanaged_rc != 0 )); then
-    return "$unmanaged_rc"
-  fi
+  (( managed_rc != 0 )) && return "$managed_rc"
+  (( unmanaged_rc != 0 )) && return "$unmanaged_rc"
   return 0
 }
 
@@ -1287,21 +1058,15 @@ _zen_cmd_update() {
   if [[ "${1:-}" == "--all" || "${1:-}" == "-a" ]]; then
     check_all=1
   fi
-
   echo "==> Updating package repository indexes..."
   _zen_package_action "update" || return $?
-
   if (( check_all )); then
     echo
     echo "==> Checking managed developer tools..."
-    local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
-    if [[ -f "$installer" ]]; then
-      bash "$installer" --check --all
-      return $?
-    fi
-    echo "Error: Developer tools installer not found at $installer" >&2
-    return 1
+    _zen_go_cmd check --all
+    return $?
   fi
+  return 0
 }
 
 _zen_cmd_upgrade() {
@@ -1311,56 +1076,43 @@ _zen_cmd_upgrade() {
     echo "Usage:" >&2
     echo "  zen upgrade --all       Upgrade system packages AND installed managed developer tools" >&2
     echo "  zen upgrade system      Upgrade system packages only (apt/brew/pacman/winget)" >&2
-    echo "  zen upgrade <pkg...>    Upgrade/reinstall specific package(s) or managed tool(s)" >&2
+    echo "  zen upgrade <pkg...>    Upgrade/reinstall package(s) or managed tool(s)" >&2
     return 1
   fi
-
-  local installer="$(_get_dotfiles_root)/scripts/install-tools.sh"
   case "$1" in
     --all|-a)
       echo "==> Upgrading system packages..."
       _zen_package_action "upgrade" || return $?
       echo
       echo "==> Updating installed managed developer tools..."
-      if [[ -f "$installer" ]]; then
-        bash "$installer" --update --all
-        return $?
-      fi
-      echo "Error: Developer tools installer not found at $installer" >&2
-      return 1
+      _zen_go_cmd update --all
+      return $?
       ;;
     system)
       echo "==> Upgrading system packages..."
       _zen_package_action "upgrade"
+      return $?
       ;;
     *)
-      local -a managed=() unmanaged=()
-      local arg
-      for arg in "$@"; do
-        if _zen_tool_is_catalog_managed "$arg"; then
-          managed+=("$arg")
-        else
-          unmanaged+=("$arg")
-        fi
-      done
+      local bin
+      if ! bin="$(_zen_go_bin)"; then
+        echo "Error: zencli binary not found. Run 'zen setup' or 'make build', or set ZENCLI_BIN." >&2
+        return 1
+      fi
+      _zen_partition_args "$bin" "$@" || return 1
       local managed_rc=0 unmanaged_rc=0
-      if (( ${#managed[@]} > 0 )); then
-        if [[ -f "$installer" ]]; then
-          bash "$installer" --update "${managed[@]}" || managed_rc=$?
+      if (( ${#_ZEN_MANAGED[@]} > 0 )); then
+        if (( ${#_ZEN_GO_OPTS[@]} > 0 )); then
+          _zen_go_env_run "$bin" update "${_ZEN_GO_OPTS[@]}" "${_ZEN_MANAGED[@]}" || managed_rc=$?
         else
-          echo "Error: Developer tools installer not found at $installer" >&2
-          managed_rc=1
+          _zen_go_env_run "$bin" update "${_ZEN_MANAGED[@]}" || managed_rc=$?
         fi
       fi
-      if (( ${#unmanaged[@]} > 0 )); then
-        _zen_package_action "install" "${unmanaged[@]}" || unmanaged_rc=$?
+      if (( ${#_ZEN_UNMANAGED[@]} > 0 )); then
+        _zen_package_action "install" "${_ZEN_UNMANAGED[@]}" || unmanaged_rc=$?
       fi
-      if (( managed_rc != 0 )); then
-        return "$managed_rc"
-      fi
-      if (( unmanaged_rc != 0 )); then
-        return "$unmanaged_rc"
-      fi
+      (( managed_rc != 0 )) && return "$managed_rc"
+      (( unmanaged_rc != 0 )) && return "$unmanaged_rc"
       return 0
       ;;
   esac

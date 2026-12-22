@@ -1,0 +1,114 @@
+package catalog
+
+import (
+	"strings"
+	"testing"
+)
+
+func row(parts ...string) string {
+	for len(parts) < columnCount {
+		parts = append(parts, "")
+	}
+	return strings.Join(parts, "|")
+}
+
+func TestLoadRepositoryCatalog(t *testing.T) {
+	c, err := Load("../../scripts/tools.catalog")
+	if err != nil {
+		t.Fatalf("Load repository catalog: %v", err)
+	}
+	if len(c.Tools) == 0 {
+		t.Fatal("catalog has no tools")
+	}
+	for _, tool := range c.Tools {
+		switch tool.Method {
+		case "apt", "winget", "remote", "manual":
+		default:
+			t.Fatalf("unexpected method %q for %s", tool.Method, tool.ID)
+		}
+	}
+	linux := c.ForPlatform("linux")
+	windows := c.ForPlatform("windows")
+	if len(linux) == 0 || len(windows) == 0 {
+		t.Fatalf("expected linux and windows tools, got %d/%d", len(linux), len(windows))
+	}
+	if tool, ok := c.Match("linux", "ripgrep"); !ok || tool.ID != "rg" {
+		t.Fatalf("expected pkg match ripgrep -> rg, got %#v %v", tool, ok)
+	}
+	if tool, ok := c.Match("linux", "claude-code"); !ok || tool.ID != "claude" {
+		t.Fatalf("expected alias match claude-code -> claude, got %#v %v", tool, ok)
+	}
+	if wave, ok := c.Match("windows", "GitHub.cli"); !ok || wave.ID != "gh" {
+		t.Fatalf("expected windows pkg match GitHub.cli -> gh, got %#v %v", wave, ok)
+	}
+	if wave, ok := c.Match("windows", "gh"); !ok || !wave.RequiresScopeChoice() {
+		t.Fatalf("expected windows gh to require scope choice, got %#v %v", wave, ok)
+	}
+	if _, ok := c.Match("windows", "git"); ok {
+		t.Fatal("linux-only tool matched windows platform")
+	}
+}
+
+func TestParseInvalidCatalogs(t *testing.T) {
+	validApt := row("a", "a", "linux", "apt", "a", "", "", "system", "", "a --version")
+	validWinget := row("w", "w", "windows", "winget", "Pkg", "", "", "user,system", "", "w --version")
+	validRemote := row("t", "t", "linux", "remote", "", "https://example.invalid/t-{arch}.tar.gz", "binary", "user", "~/.local/bin/t", "t --version")
+	cases := []struct {
+		name  string
+		lines []string
+	}{
+		{"header", []string{"wrong"}},
+		{"columns", []string{"a|a|linux|apt"}},
+		{"platform", []string{row("x", "x", "darwin", "apt", "x", "", "", "system", "", "x --version")}},
+		{"method", []string{row("x", "x", "linux", "github", "x", "", "", "system", "", "x --version")}},
+		{"duplicate-id", []string{validApt, row("a", "a2", "linux", "apt", "a2", "", "", "system", "", "a2 --version")}},
+		{"duplicate-name", []string{validApt, row("rg", "a", "linux", "apt", "ripgrep", "", "", "system", "", "rg --version")}},
+		{"apt-missing-pkg", []string{row("a", "a", "linux", "apt", "", "", "", "system", "", "a --version")}},
+		{"apt-scope", []string{row("a", "a", "linux", "apt", "a", "", "", "user", "", "a --version")}},
+		{"apt-url", []string{row("a", "a", "linux", "apt", "a", "https://x", "", "system", "", "a --version")}},
+		{"winget-scope", []string{row("w", "w", "windows", "winget", "Pkg", "", "", "any", "", "w --version")}},
+		{"winget-missing-pkg", []string{row("w", "w", "windows", "winget", "", "", "", "system", "", "w --version")}},
+		{"remote-http", []string{row("t", "t", "linux", "remote", "", "http://example.invalid/tool", "binary", "user", "~/.local/bin/t", "t --version")}},
+		{"remote-ver", []string{row("t", "t", "linux", "remote", "", "https://example.invalid/tool-{ver}.tar.gz", "binary", "user", "~/.local/bin/t", "t --version")}},
+		{"remote-unknown-var", []string{row("t", "t", "linux", "remote", "", "https://example.invalid/tool-{nope}.tar.gz", "binary", "user", "~/.local/bin/t", "t --version")}},
+		{"remote-kind", []string{row("t", "t", "linux", "remote", "", "https://example.invalid/tool", "zip", "user", "~/.local/bin/t", "t --version")}},
+		{"remote-scope", []string{row("t", "t", "linux", "remote", "", "https://example.invalid/tool", "binary", "system", "~/.local/bin/t", "t --version")}},
+		{"remote-target", []string{row("t", "t", "linux", "remote", "", "https://example.invalid/tool", "binary", "user", "", "t --version")}},
+		{"remote-sha", []string{row("t", "t", "linux", "remote", "", "https://example.invalid/tool", "binary", "user", "~/.local/bin/t", "t --version", "abc")}},
+		{"remote-pkg", []string{row("t", "t", "linux", "remote", "pkg", "https://example.invalid/tool", "binary", "user", "~/.local/bin/t", "t --version")}},
+		{"manual-instructions", []string{row("m", "m", "windows", "manual", "", "", "", "", "", "m --version")}},
+		{"manual-scope", []string{row("m", "m", "windows", "manual", "", "", "", "user", "", "m --version", "", "do it")}},
+		{"malformed-alias", []string{row("a", "a", "linux", "apt", "a", "", "", "system", "", "a --version", "", "", "a,")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := Header + "\n" + strings.Join(tc.lines, "\n") + "\n"
+			if _, err := Parse(strings.NewReader(raw), "test.catalog"); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+	raw := Header + "\n" + validApt + "\n" + validWinget + "\n" + validRemote + "\n"
+	c, err := Parse(strings.NewReader(raw), "ok.catalog")
+	if err != nil {
+		t.Fatalf("valid catalog rejected: %v", err)
+	}
+	if len(c.Tools) != 3 {
+		t.Fatalf("expected 3 tools, got %d", len(c.Tools))
+	}
+}
+
+func TestMethodHelpers(t *testing.T) {
+	if got := (Tool{Method: "apt", Pkg: "git"}).SourceDescription(); got != "apt package git" {
+		t.Fatalf("unexpected source description: %q", got)
+	}
+	if got := (Tool{Method: "manual"}).SourceDescription(); got != "manual instructions" {
+		t.Fatalf("unexpected manual source description: %q", got)
+	}
+	if got := (Tool{Method: "winget", Scope: "user,system"}).AllowedScopes(); len(got) != 2 || got[0] != "user" || got[1] != "system" {
+		t.Fatalf("unexpected allowed scopes: %#v", got)
+	}
+	if (Tool{Method: "winget", Scope: "system"}).RequiresScopeChoice() {
+		t.Fatal("fixed winget scope must not prompt")
+	}
+}

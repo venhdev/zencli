@@ -10,4 +10,5 @@ skills-lock.json
 *.bak
 __pycache__/
 *.pyc
-
+/bin/
+/dist/

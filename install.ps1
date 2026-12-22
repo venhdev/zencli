@@ -20,6 +20,45 @@ foreach ($leg in @($legacyZenDir, $legacyDotfilesDir)) {
 
 $ErrorActionPreference = "Stop"
 
+function Install-ZenCLIBinary {
+    if ($env:ZENCLI_BIN -and (Test-Path -LiteralPath $env:ZENCLI_BIN -PathType Leaf)) {
+        return $env:ZENCLI_BIN
+    }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+    $asset = "zencli-windows-$arch.exe"
+    $base = if ($env:ZENCLI_RELEASE_BASE) { $env:ZENCLI_RELEASE_BASE } else { "https://github.com/venhdev/zencli/releases/latest/download" }
+    $dest = Join-Path $env:USERPROFILE ".local\bin\zencli.exe"
+    $dir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("zencli-" + [guid]::NewGuid().ToString("N"))
+    $sumFile = "$tmp.sha256"
+    try {
+        Invoke-WebRequest -Uri "$base/$asset" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
+        Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $sumFile -UseBasicParsing -ErrorAction Stop
+        $line = Get-Content -LiteralPath $sumFile -ErrorAction Stop | Where-Object { $_.Trim() } | Select-Object -First 1
+        $expected = if ($line) { ($line.Trim() -split '\s+')[0] } else { "" }
+        if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
+            throw "Get-FileHash is required to verify the zencli binary."
+        }
+        $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        if (-not $expected -or $actual -ne $expected.ToLowerInvariant()) {
+            throw "zencli binary checksum mismatch (expected $expected, got $actual)."
+        }
+        Move-Item -LiteralPath $tmp -Destination $dest -Force
+        $env:ZENCLI_BIN = $dest
+        Write-Host "✔ Installed zencli binary: $dest" -ForegroundColor Green
+        return $dest
+    } catch {
+        Write-Warning "Failed to install zencli binary: $($_.Exception.Message)"
+        throw
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $sumFile) { Remove-Item -LiteralPath $sumFile -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 Write-Host @"
 ============================================================
       Dotfiles Installer for Windows (PowerShell)
@@ -80,6 +119,10 @@ if (Test-Path "$TargetDir\.git") {
         return
     }
 }
+
+# 1b. Install prebuilt zencli binary
+$zencliBinary = Install-ZenCLIBinary
+Write-Host "✔ zencli binary ready: $zencliBinary" -ForegroundColor Green
 
 # 2. Configure PowerShell $PROFILE
 $profileDir = Split-Path -Parent $PROFILE

@@ -1,32 +1,27 @@
-# ZenCLI shared managed tool catalog (Linux/WSL + Windows)
-# Params are semicolon-delimited key=value entries; env values are comma-delimited.
-# Provider params:
-#   apt       pkg
-#   apt_repo  pkg, keyring_url, keyring_path, keyring_sha256, repo_line, repo_path [, keyring_fingerprint]
-#   github    asset, bin_in_archive [, bin_dir, pkg, aliases, sha256_url, sha256, remove_paths]
-#   script    url [, bin_dir, env, args, aliases, sha256, remove_paths]
-#   winget    pkg
-#   manual    [instructions]
-# GitHub asset placeholders: {ver}, {arch}, {arch_rust}, {arch_go}, {os}, {os_lower}
-# APT repo_line placeholder: {deb_arch}
-id|cmd|platform|method|desc|homepage|upstream_repo|version_cmd|version_regex|bin_globs|params
-# Linux / WSL tools
-git|git|linux|apt|Fast, distributed version control system|https://git-scm.com||git --version|([0-9]+\.[0-9]+(\.[0-9]+)?)||pkg=git
-curl|curl|linux|apt|CLI tool for transferring data with URLs|https://curl.se||curl --version|([0-9]+\.[0-9]+(\.[0-9]+)?)||pkg=curl
-jq|jq|linux|apt|Command-line JSON processor|https://jqlang.github.io/jq/||jq --version|([0-9]+\.[0-9]+(\.[0-9]+)?)||pkg=jq
-rg|rg|linux|github|ripgrep line-oriented search tool|https://github.com/BurntSushi/ripgrep|BurntSushi/ripgrep|rg --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/rg|asset=ripgrep-{ver}-{arch_rust}-unknown-linux-musl.tar.gz;bin_in_archive=rg;pkg=ripgrep;aliases=ripgrep
-lazygit|lazygit|linux|github|Simple terminal UI for git commands|https://github.com/jesseduffield/lazygit|jesseduffield/lazygit|lazygit --version|version=([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/lazygit|asset=lazygit_{ver}_Linux_{arch}.tar.gz;bin_in_archive=lazygit;pkg=lazygit
-uv|uv|linux|github|Extremely fast Python package and project manager|https://github.com/astral-sh/uv|astral-sh/uv|uv --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/uv|asset=uv-{arch_rust}-unknown-linux-gnu.tar.gz;bin_in_archive=uv;pkg=uv
-zenf|zenf|linux|github|ZenForge multi-agent state daemon & cockpit|https://github.com/venhdev/zenforge|venhdev/zenforge|zenf --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/zenf|asset=zenf_{ver}_{os_lower}_{arch_go}.tar.gz;bin_in_archive=zenf;pkg=zenf;aliases=zenforge
-go|go|linux|apt|Go (golang) open source programming language|https://go.dev||go version|go version go([0-9]+\.[0-9]+(\.[0-9]+)?)||pkg=golang-go;aliases=golang
-gh|gh|linux|apt_repo|GitHub CLI|https://cli.github.com|cli/cli|gh --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|/usr/bin/gh|pkg=gh;keyring_url=https://cli.github.com/packages/githubcli-archive-keyring.gpg;keyring_path=/etc/apt/keyrings/githubcli-archive-keyring.gpg;keyring_sha256=6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b;repo_line=deb [arch={deb_arch} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main;repo_path=/etc/apt/sources.list.d/github-cli.list
-codex|codex|linux|script|OpenAI Codex CLI coding agent|https://github.com/openai/codex|openai/codex|codex --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/codex|url=https://chatgpt.com/codex/install.sh;bin_dir=~/.local/bin;env=CODEX_NON_INTERACTIVE=true,CODEX_INSTALL_DIR={bin_dir}
-claude|claude|linux|script|Anthropic Claude Code CLI|https://code.claude.com/docs/en/quickstart|anthropics/claude-code|claude --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/claude|url=https://claude.ai/install.sh;bin_dir=~/.local/bin;aliases=claude-code,claude_code
-opencode|opencode|linux|script|OpenCode AI coding agent|https://opencode.ai|anomalyco/opencode|opencode --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.opencode/bin/opencode|url=https://opencode.ai/v2/install;bin_dir=~/.opencode/bin
-agy|agy|linux|script|Google Antigravity CLI|https://antigravity.google||agy --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|~/.local/bin/agy|url=https://antigravity.google/cli/install.sh;bin_dir=~/.local/bin
-# Windows tools (loaded by PowerShell)
-claude|claude|windows|script|Anthropic Claude Code CLI|https://code.claude.com/docs/en/quickstart|anthropics/claude-code|claude --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|%USERPROFILE%\.local\bin\claude.exe|url=https://claude.ai/install.ps1;aliases=claude-code,claude_code
-codex|codex|windows|script|OpenAI Codex CLI coding agent|https://github.com/openai/codex|openai/codex|codex --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|%USERPROFILE%\.local\bin\codex.exe|url=https://chatgpt.com/codex/install.ps1;bin_dir=%USERPROFILE%\.local\bin;env=CODEX_NON_INTERACTIVE=true,CODEX_INSTALL_DIR={bin_dir}
-opencode|opencode|windows|manual|OpenCode AI coding agent|https://opencode.ai|anomalyco/opencode|opencode --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|%USERPROFILE%\.opencode\bin\opencode.exe|instructions=On Windows, use WSL or Git Bash with: bash <(curl -fsSL https://opencode.ai/v2/install)
-agy|agy|windows|script|Google Antigravity CLI|https://antigravity.google||agy --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|%LOCALAPPDATA%\agy\bin\agy.exe|url=https://antigravity.google/cli/install.ps1
-gh|gh|windows|winget|GitHub CLI|https://cli.github.com|cli/cli|gh --version|([0-9]+\.[0-9]+(\.[0-9]+)?)|%ProgramFiles%\GitHub CLI\gh.exe|pkg=GitHub.cli
+# ZenCLI managed tool catalog (Linux/WSL + Windows)
+# Flat pipe-delimited catalog consumed by the Go kernel at runtime.
+# Method rules:
+#   apt     pkg; scope must be system
+#   winget  pkg; scope user, system, or user|system (prompt on install)
+#   remote  https url, kind script|binary, scope user, target required; optional 64-hex sha256
+#   manual  instructions only; no install/update/remove lifecycle
+# URL placeholders: {arch}, {os}, {arch_rust}, {os_lower}. Versioned {ver} URLs are not supported.
+id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases
+git|git|linux|apt|git|||system||git --version|||
+curl|curl|linux|apt|curl|||system||curl --version|||
+jq|jq|linux|apt|jq|||system||jq --version|||
+rg|rg|linux|apt|ripgrep|||system||rg --version|||ripgrep
+lazygit|lazygit|linux|apt|lazygit|||system||lazygit --version|||
+uv|uv|linux|remote||https://github.com/astral-sh/uv/releases/latest/download/uv-{arch_rust}-unknown-linux-gnu.tar.gz|binary|user|~/.local/bin/uv|uv --version|||
+go|go|linux|apt|golang-go|||system||go version|||golang
+gh|gh|linux|apt|gh|||system||gh --version|||
+codex|codex|linux|remote||https://chatgpt.com/codex/install.sh|script|user|~/.local/bin/codex|codex --version|||
+claude|claude|linux|remote||https://claude.ai/install.sh|script|user|~/.local/bin/claude|claude --version|||claude-code,claude_code
+opencode|opencode|linux|remote||https://opencode.ai/v2/install|script|user|~/.opencode/bin/opencode|opencode --version|||
+agy|agy|linux|remote||https://antigravity.google/cli/install.sh|script|user|~/.local/bin/agy|agy --version|||
+zenf|zenf|linux|manual||||||zenf --version||See https://github.com/venhdev/zenforge for installation|zenforge
+claude|claude|windows|remote||https://claude.ai/install.ps1|script|user|%USERPROFILE%\.local\bin\claude.exe|claude --version|||claude-code,claude_code
+codex|codex|windows|remote||https://chatgpt.com/codex/install.ps1|script|user|%USERPROFILE%\.local\bin\codex.exe|codex --version|||
+opencode|opencode|windows|manual||||||opencode --version||On Windows, use WSL or Git Bash with: bash <(curl -fsSL https://opencode.ai/v2/install)|
+agy|agy|windows|remote||https://antigravity.google/cli/install.ps1|script|user|%LOCALAPPDATA%\agy\bin\agy.exe|agy --version|||
+gh|gh|windows|winget|GitHub.cli|||user,system||gh --version|||

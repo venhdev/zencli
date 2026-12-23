@@ -1,1 +1,22 @@
-See ZenForge SSOT: zenf://zencli/resource/ARCHITECTURE
+---
+title: Documentation Index
+description: Local documentation ownership map and ZenForge SSOT pointer for ZenCLI.
+status: active
+created: 2026-10-17
+updated: 2026-12-23
+---
+
+# Documentation Index
+
+ZenCLI keeps durable architecture and managed-tool contracts in ZenForge SSOT:
+
+- `zenf://zencli/resource/ARCHITECTURE` — system boundaries, catalog and manifest contracts, lifecycle rules, TUI standards, release assets, verification, and version locks.
+
+Local repository documentation owns only:
+
+| Document | Scope |
+| --- | --- |
+| [README.md](../README.md) | Concise project entry point and quick command map. |
+| [CHANGELOG.md](../CHANGELOG.md) | Notable change history. |
+
+Former local architecture specs (`docs/architecture/adr-003-tui-standards.md` and `docs/architecture/core-interaction.md`) were consolidated into the ZenForge SSOT and removed from this repository.

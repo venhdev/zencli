@@ -25,8 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `scripts/tools.catalog` schema migrated to `id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases`.
 - `install.sh`, `install.ps1`, and `uninstall.sh` updated for Go binary bootstrap and `remote`/scope-aware manifest records.
 - `install.sh` and `install.ps1` fall back to a local `go build` (Go >= 1.24.0) when a release asset cannot be downloaded; downloaded binaries still require matching SHA256 checksums.
-- README documents the CI/release workflows and `make cross` manual fallback.
-- README updated for the Go TUI and flat catalog; architecture, ADR-003 TUI invariants, and core interaction contracts consolidated into ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`.
+- ZenForge SSOT `ARCHITECTURE` normalized for current CI/release workflows, installer fallback, verification commands, manifest/state paths, and consolidated TUI/core-interaction specs.
+- Local `README.md` reduced to a concise entry point and quick command map; `docs/README.md` documents local ownership and the SSOT pointer.
 - Tool catalog rows now use explicit APT packages where available (`rg`/ripgrep, `lazygit`, `gh`, `go`/golang-go), and remote script/binary rows where needed.
 
 ### Removed

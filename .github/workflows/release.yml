@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify
+        run: make test vet fmt
+
+      - name: Build release assets
+        env:
+          ZENCLI_VERSION: ${{ github.ref_name }}
+        run: make cross
+
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          for asset in \
+            zencli-linux-amd64 \
+            zencli-linux-arm64 \
+            zencli-windows-amd64.exe \
+            zencli-windows-arm64.exe; do
+            test -f "dist/$asset"
+            test -f "dist/$asset.sha256"
+            (cd dist && sha256sum -c "$asset.sha256")
+          done
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

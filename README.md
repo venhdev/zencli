@@ -324,6 +324,8 @@ zen doctor                  # Audit OS, shell hooks, symlinks, git invariants, a
 
 Managed tool commands are implemented by the shared Go binary (`cmd/zencli`, `internal/catalog`, `internal/manifest`, `internal/kernel`, `internal/tui`). Shell and PowerShell wrappers only classify managed targets and keep existing package-manager commands for unmanaged names. The runtime catalog is `scripts/tools.catalog`; local development uses `make build` (`bin/zencli`), `make test`, or `make cross`.
 
+Release publishing: push a `v*` tag (for example `git tag v0.1.0 && git push origin v0.1.0`). `.github/workflows/release.yml` runs `make test vet fmt`, builds all four cross-platform assets with `ZENCLI_VERSION` set to the tag, verifies each `.sha256`, and publishes `dist/*` with `gh release create`. `.github/workflows/ci.yml` runs `make test vet fmt` on pushes and pull requests to `main`. `make cross` remains the manual fallback and produces the same assets locally. When a release asset is unavailable, `install.sh` and `install.ps1` fall back to a local `go build` only when Go >= 1.24.0 is installed; SHA256 verification stays fail-closed for downloaded binaries.
+
 System boundaries, catalog schema, manifest fields, method semantics, TUI flow, release assets, and version locks are owned by ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`. Read that resource before changing provisioning behavior.
 
 ---
@@ -466,6 +468,9 @@ When the `ai` module is enabled:
 
 ```text
 dotfiles/
+├── .github/workflows/               # CI gate and tagged release publishing
+│   ├── ci.yml                       # make test / vet / fmt on main and pull requests
+│   └── release.yml                  # v* tag -> make cross + GitHub Release assets
 ├── install.sh                       # POSIX Interactive TUI & Non-Interactive Installer
 ├── install.ps1                      # Windows Native PowerShell Installer
 ├── uninstall.sh                     # POSIX Uninstaller & Cleaner

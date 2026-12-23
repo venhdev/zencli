@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `remote` provider for static/latest HTTPS URL scripts and binaries with optional fail-closed SHA256 verification and simple platform placeholders.
 - `winget` scope selection: catalog declares `user`, `system`, or `user,system`; install prompts for scope, manifest stores it, and update/remove reuse it. `system` scope requires an elevated terminal.
 - Prebuilt release bootstrap: `Makefile`, `scripts/build-release.sh`, `install.sh` and `install.ps1` download and SHA256-verify `zencli-<os>-<arch>` assets; `bin/` and `dist/` are git-ignored.
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `make test vet fmt` on `main` pushes and pull requests.
+- Tagged release workflow (`.github/workflows/release.yml`) that verifies, cross-compiles with `ZENCLI_VERSION`, validates checksums, and publishes all release assets on `v*` tags.
 - Minimal offline manifest `1.1.0` handling with additive preservation of unknown keys and direct legacy read compatibility.
 - Go unit/integration tests for catalog validation, manifest persistence, kernel adapters, CLI commands, and TUI state transitions.
 
@@ -22,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `zen i`, `zen rm`, `zen update --all`, `zen upgrade`, and `zen doctor` now route managed tools through the Go kernel; shell/PowerShell wrappers remain thin launchers and retain package-manager commands for unmanaged names.
 - `scripts/tools.catalog` schema migrated to `id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases`.
 - `install.sh`, `install.ps1`, and `uninstall.sh` updated for Go binary bootstrap and `remote`/scope-aware manifest records.
+- `install.sh` and `install.ps1` fall back to a local `go build` (Go >= 1.24.0) when a release asset cannot be downloaded; downloaded binaries still require matching SHA256 checksums.
+- README documents the CI/release workflows and `make cross` manual fallback.
 - README updated for the Go TUI and flat catalog; architecture, ADR-003 TUI invariants, and core interaction contracts consolidated into ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`.
 - Tool catalog rows now use explicit APT packages where available (`rg`/ripgrep, `lazygit`, `gh`, `go`/golang-go), and remote script/binary rows where needed.
 
@@ -37,3 +41,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Manual tools no longer pretend to have update/remove lifecycles.
 - Winget exact install/upgrade/uninstall commands carry explicit scope and fail clearly without admin for `system`.
 - Uninstall path containment preserves files outside `$HOME` and removes new `remote` user binaries safely.
+- `install.sh` no longer reports successful completion when the tools module cannot install the `zencli` binary; both installers now fail with actionable guidance instead of masking bootstrap errors.

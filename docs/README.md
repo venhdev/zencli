@@ -8,9 +8,10 @@ updated: 2026-12-23
 
 # Documentation Index
 
-ZenCLI keeps durable architecture and managed-tool contracts in ZenForge SSOT:
+ZenCLI keeps durable contracts in ZenForge SSOT:
 
-- `zenf://zencli/resource/ARCHITECTURE` — system boundaries, catalog and manifest contracts, lifecycle rules, TUI standards, release assets, verification, and version locks.
+- `zenf://zencli/resource/ARCHITECTURE` — system boundaries, catalog and manifest contracts, lifecycle rules, and TUI standards.
+- `zenf://zencli/resource/ROLLOUT` — version locks, release assets, CI and tagged release workflows, installer bootstrap, and rollout verification gates.
 
 Local repository documentation owns only:
 

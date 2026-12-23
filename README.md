@@ -8,7 +8,7 @@ Local documentation owns only:
 - `CHANGELOG.md` — notable change history.
 - `docs/README.md` — local documentation placement map and pointer to the SSOT.
 
-Architecture, provisioning, catalog/manifest contracts, lifecycle rules, TUI flow, release assets, verification, and version locks are owned by ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`. Local docs must link there instead of duplicating those contracts.
+Architecture, provisioning, catalog/manifest contracts, lifecycle rules, and TUI flow are owned by ZenForge SSOT `zenf://zencli/resource/ARCHITECTURE`. Release assets, CI/release workflows, installer bootstrap, verification gates, and version locks are owned by `zenf://zencli/resource/ROLLOUT`. Local docs must link there instead of duplicating those contracts.
 
 ---
 

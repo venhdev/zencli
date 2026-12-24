@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `zen i`, `zen rm`, `zen update --all`, `zen upgrade`, and `zen doctor` now route managed tools through the Go kernel; shell/PowerShell wrappers remain thin launchers and retain package-manager commands for unmanaged names.
 - `scripts/tools.catalog` schema migrated to `id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases`.
 - `install.sh`, `install.ps1`, and `uninstall.sh` updated for Go binary bootstrap and `remote`/scope-aware manifest records.
-- `install.sh` and `install.ps1` fall back to a local `go build` (Go >= 1.24.0) when a release asset cannot be downloaded; downloaded binaries still require matching SHA256 checksums.
+- `install.sh` and `install.ps1` download prebuilt release assets with fail-closed SHA256 verification and actionable errors; local builds use `make build` plus `ZENCLI_BIN`.
 - ZenForge SSOT `ARCHITECTURE` normalized for current manifest/state paths and consolidated TUI/core-interaction specs.
 - Release, installer bootstrap, CI/release workflows, verification gates, and version locks split into ZenForge SSOT `zenf://zencli/resource/ROLLOUT`.
 - Local `README.md` reduced to a concise entry point and quick command map; `docs/README.md` documents local ownership and SSOT pointers.
@@ -42,4 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Manual tools no longer pretend to have update/remove lifecycles.
 - Winget exact install/upgrade/uninstall commands carry explicit scope and fail clearly without admin for `system`.
 - Uninstall path containment preserves files outside `$HOME` and removes new `remote` user binaries safely.
-- `install.sh` no longer reports successful completion when the tools module cannot install the `zencli` binary; both installers now fail with actionable guidance instead of masking bootstrap errors.
+- `uninstall.sh` cleans current `# Load ZenCLI`, `# Load Zen`, and `# Load dotfiles` hooks across bash, zsh, and PowerShell profiles recorded in `shell_hooks`.
+- `install.sh` and `install.ps1` validate existing `ZENCLI_BIN` values and fail closed on checksum or download errors with actionable guidance.
+- Release workflow enforces stable semver tags, idempotent publication, read-only checkout credentials, uncached tests, and binary `--version` verification.
+- CI runs build, cross-compile, shell syntax, PowerShell parser, and whitespace gates; `scripts/build-release.sh` supports `shasum` and resolves relative `ZENCLI_DIST` paths.
+- `make test` runs `go test -count=1 ./...`; README command and platform claims match current behavior.

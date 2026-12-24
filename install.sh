@@ -73,54 +73,19 @@ for arg in "$@"; do
   esac
 done
 
-_zencli_go_version_ok() {
-  command -v go >/dev/null 2>&1 || return 1
-  local version major minor
-  version="$(go env GOVERSION 2>/dev/null || go version 2>/dev/null | awk '{print $3}')"
-  version="${version#go}"
-  major="${version%%.*}"
-  minor="${version#*.}"
-  minor="${minor%%[!0-9]*}"
-  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
-  (( major > 1 || (major == 1 && minor >= 24) ))
-}
-
-_zencli_build_from_source() {
-  local dest="$1"
-  local root="${DIR:-}"
-  if [[ -z "$root" || ! -f "$root/go.mod" || ! -d "$root/cmd/zencli" ]]; then
-    return 1
-  fi
-  if ! _zencli_go_version_ok; then
-    return 1
-  fi
-  mkdir -p "$(dirname "$dest")" || return 1
-  local version="${ZENCLI_VERSION:-dev}"
-  if ! (cd "$root" && CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-s -w -X main.version=$version" -o "$dest" ./cmd/zencli); then
-    echo "Error: failed to build zencli binary from source in $root" >&2
-    return 1
-  fi
-  echo "✔ Built zencli binary from source: $dest"
-  return 0
-}
-
 _zencli_install_binary() {
   local bin="${ZENCLI_BIN:-}"
-  if [[ -n "$bin" && -x "$bin" ]]; then
+  if [[ -n "$bin" && -f "$bin" && -x "$bin" ]]; then
     return 0
   fi
+  if [[ -n "$bin" ]]; then
+    echo "Warning: ZENCLI_BIN=$bin is not an executable file; installing to ~/.local/bin/zencli instead." >&2
+  fi
   local os arch asset dest base tmp expected actual
-  dest="$HOME/.local/bin/zencli"
-  mkdir -p "$(dirname "$dest")" || return 1
   case "$(uname -s 2>/dev/null)" in
     Linux*) os="linux" ;;
     *)
-      if _zencli_build_from_source "$dest"; then
-        [[ -z "${ZENCLI_BIN:-}" ]] && ZENCLI_BIN="$dest"
-        return 0
-      fi
-      echo "Error: zencli prebuilt binary is available for Linux and Windows; on Windows use PowerShell install.ps1. Local source build requires Go >= 1.24.0." >&2
+      echo "Error: zencli prebuilt binary is available for Linux and Windows; on Windows use PowerShell install.ps1. Run 'make build' and set ZENCLI_BIN for a local build." >&2
       return 1
       ;;
   esac
@@ -128,35 +93,23 @@ _zencli_install_binary() {
     x86_64|amd64) arch="amd64" ;;
     aarch64|arm64) arch="arm64" ;;
     *)
-      if _zencli_build_from_source "$dest"; then
-        [[ -z "${ZENCLI_BIN:-}" ]] && ZENCLI_BIN="$dest"
-        return 0
-      fi
-      echo "Error: unsupported architecture for zencli binary: $(uname -m 2>/dev/null). Local source build requires Go >= 1.24.0." >&2
+      echo "Error: unsupported architecture for zencli binary: $(uname -m 2>/dev/null). Run 'make build' and set ZENCLI_BIN." >&2
       return 1
       ;;
   esac
   asset="zencli-${os}-${arch}"
   base="${ZENCLI_RELEASE_BASE:-https://github.com/venhdev/zencli/releases/latest/download}"
+  dest="$HOME/.local/bin/zencli"
+  mkdir -p "$(dirname "$dest")" || return 1
   tmp="$(mktemp -d)" || return 1
   if ! curl -fsSL --connect-timeout 10 --max-time 180 "$base/$asset" -o "$tmp/$asset"; then
     rm -rf "$tmp"
-    echo "Warning: failed to download zencli binary from $base/$asset; trying local Go build fallback." >&2
-    if _zencli_build_from_source "$dest"; then
-      [[ -z "${ZENCLI_BIN:-}" ]] && ZENCLI_BIN="$dest"
-      return 0
-    fi
-    echo "Error: failed to download zencli binary from $base/$asset and Go >= 1.24.0 is unavailable for a local build." >&2
+    echo "Error: failed to download zencli binary from $base/$asset. Run 'make build' and set ZENCLI_BIN to install locally." >&2
     return 1
   fi
   if ! curl -fsSL --connect-timeout 10 --max-time 60 "$base/$asset.sha256" -o "$tmp/$asset.sha256"; then
     rm -rf "$tmp"
-    echo "Warning: failed to download zencli checksum from $base/$asset.sha256; trying local Go build fallback." >&2
-    if _zencli_build_from_source "$dest"; then
-      [[ -z "${ZENCLI_BIN:-}" ]] && ZENCLI_BIN="$dest"
-      return 0
-    fi
-    echo "Error: failed to download zencli checksum from $base/$asset.sha256 and Go >= 1.24.0 is unavailable for a local build." >&2
+    echo "Error: failed to download zencli checksum from $base/$asset.sha256. Run 'make build' and set ZENCLI_BIN to install locally." >&2
     return 1
   fi
   expected="$(awk 'NF {print $1; exit}' "$tmp/$asset.sha256" 2>/dev/null | tr -d '\r')"
@@ -175,14 +128,12 @@ _zencli_install_binary() {
     return 1
   fi
   if ! install -m 755 "$tmp/$asset" "$dest"; then
-    echo "Error: failed to install zencli binary to $dest" >&2
+    echo "Error: failed to install zencli binary to $dest. Run 'make build' and set ZENCLI_BIN to install locally." >&2
     rm -rf "$tmp"
     return 1
   fi
   rm -rf "$tmp"
-  if [[ -z "${ZENCLI_BIN:-}" ]]; then
-    ZENCLI_BIN="$dest"
-  fi
+  ZENCLI_BIN="$dest"
   echo "✔ Installed zencli binary: $dest"
   return 0
 }

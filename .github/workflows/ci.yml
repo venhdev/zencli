@@ -30,3 +30,32 @@ jobs:
 
       - name: Check formatting
         run: make fmt
+
+      - name: Build binary
+        run: make build
+
+      - name: Cross-compile release assets
+        env:
+          ZENCLI_DIST: ${{ runner.temp }}/zencli-dist
+        run: make cross
+
+      - name: Check shell syntax
+        run: bash -n install.sh uninstall.sh scripts/build-release.sh
+
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "${{ github.workspace }}/install.ps1",
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+
+      - name: Check whitespace
+        run: git diff --check

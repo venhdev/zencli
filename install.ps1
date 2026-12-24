@@ -20,85 +20,12 @@ foreach ($leg in @($legacyZenDir, $legacyDotfilesDir)) {
 
 $ErrorActionPreference = "Stop"
 
-function Test-GoVersionAtLeast24 {
-    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-        return $false
-    }
-    try {
-        $raw = (& go env GOVERSION 2>$null | Select-Object -First 1)
-    } catch {
-        return $false
-    }
-    if (-not $raw) {
-        return $false
-    }
-    $version = $raw.Trim() -replace '^go', ''
-    $parts = $version -split '\.'
-    if ($parts.Count -lt 2) {
-        return $false
-    }
-    $major = 0
-    $minor = 0
-    if (-not [int]::TryParse($parts[0], [ref]$major)) {
-        return $false
-    }
-    $minorText = $parts[1] -replace '[^0-9].*$', ''
-    if (-not [int]::TryParse($minorText, [ref]$minor)) {
-        return $false
-    }
-    return ($major -gt 1 -or ($major -eq 1 -and $minor -ge 24))
-}
-
-function Build-ZenCLIFromSource {
-    param(
-        [string]$RepoDir,
-        [string]$Dest
-    )
-    if (-not $RepoDir -or -not (Test-Path -LiteralPath (Join-Path $RepoDir "go.mod") -PathType Leaf)) {
-        return $false
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $RepoDir "cmd/zencli") -PathType Container)) {
-        return $false
-    }
-    if (-not (Test-GoVersionAtLeast24)) {
-        return $false
-    }
-    $destDir = Split-Path -Parent $Dest
-    if (-not (Test-Path -LiteralPath $destDir)) {
-        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-    }
-    $version = if ($env:ZENCLI_VERSION) { $env:ZENCLI_VERSION } else { "dev" }
-    $prevCgo = $env:CGO_ENABLED
-    $env:CGO_ENABLED = "0"
-    try {
-        Push-Location $RepoDir
-        try {
-            & go build -trimpath -ldflags "-s -w -X main.version=$version" -o $Dest ./cmd/zencli 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                return $false
-            }
-        } finally {
-            Pop-Location
-        }
-        if (-not (Test-Path -LiteralPath $Dest -PathType Leaf)) {
-            return $false
-        }
-        Write-Host "✔ Built zencli binary from source: $Dest" -ForegroundColor Green
-        return $true
-    } catch {
-        return $false
-    } finally {
-        if ($null -eq $prevCgo) {
-            Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
-        } else {
-            $env:CGO_ENABLED = $prevCgo
-        }
-    }
-}
-
 function Install-ZenCLIBinary {
     if ($env:ZENCLI_BIN -and (Test-Path -LiteralPath $env:ZENCLI_BIN -PathType Leaf)) {
         return $env:ZENCLI_BIN
+    }
+    if ($env:ZENCLI_BIN) {
+        Write-Warning "ZENCLI_BIN=$($env:ZENCLI_BIN) is not a file; installing to ~/.local/bin/zencli.exe instead."
     }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
     $asset = "zencli-windows-$arch.exe"
@@ -110,7 +37,6 @@ function Install-ZenCLIBinary {
     }
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("zencli-" + [guid]::NewGuid().ToString("N"))
     $sumFile = "$tmp.sha256"
-    $checksumFailed = $false
     try {
         Invoke-WebRequest -Uri "$base/$asset" -OutFile $tmp -UseBasicParsing -ErrorAction Stop
         Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $sumFile -UseBasicParsing -ErrorAction Stop
@@ -121,7 +47,6 @@ function Install-ZenCLIBinary {
         }
         $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
         if (-not $expected -or $actual -ne $expected.ToLowerInvariant()) {
-            $checksumFailed = $true
             throw "zencli binary checksum mismatch (expected $expected, got $actual)."
         }
         Move-Item -LiteralPath $tmp -Destination $dest -Force
@@ -129,15 +54,8 @@ function Install-ZenCLIBinary {
         Write-Host "✔ Installed zencli binary: $dest" -ForegroundColor Green
         return $dest
     } catch {
-        if ($checksumFailed) {
-            throw
-        }
-        Write-Warning "Failed to install prebuilt zencli binary: $($_.Exception.Message)"
-        if (Build-ZenCLIFromSource -RepoDir $TargetDir -Dest $dest) {
-            $env:ZENCLI_BIN = $dest
-            return $dest
-        }
-        throw "Failed to install zencli binary and local Go >= 1.24.0 build fallback was unavailable. Set ZENCLI_BIN to an existing binary or run 'make build'."
+        Write-Warning "Failed to install zencli binary: $($_.Exception.Message)"
+        throw "zencli binary installation failed: $($_.Exception.Message). Run 'make build' and set ZENCLI_BIN, or check GitHub Releases access and retry."
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $sumFile) { Remove-Item -LiteralPath $sumFile -Force -ErrorAction SilentlyContinue }

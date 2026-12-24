@@ -20,9 +20,11 @@ Architecture, provisioning, catalog/manifest contracts, lifecycle rules, and TUI
 # Interactive installer (TUI)
 curl -fsSL https://raw.githubusercontent.com/venhdev/zencli/main/install.sh | bash
 
-# Non-interactive, all modules
+# Non-interactive, available modules
 curl -fsSL https://raw.githubusercontent.com/venhdev/zencli/main/install.sh | bash -s -- --all
 ```
+
+Prebuilt `zencli` assets exist for Linux and Windows only. On macOS or Git Bash, run `make build` and set `ZENCLI_BIN` to the built binary before installing managed tools.
 
 ### 🪟 Windows (Native PowerShell)
 
@@ -43,9 +45,9 @@ Reloads the active shell configuration (`~/.bashrc`, `~/.zshrc`, or PowerShell `
 `zen setup [modules...]` (alias `insdf`) runs the modular installer:
 
 - `zen setup` — interactive module selector
-- `zen setup zen` or `zen setup tools` — managed CLI tooling
+- `zen setup zen` or `zen setup tools` — managed CLI tooling (prebuilt assets on Linux/Windows; macOS/Git Bash uses `ZENCLI_BIN`)
 - `zen setup ssh | wsl | mobile | docker | ai | git | tz` — module-specific setup
-- `zen setup --all` — install and link all modules non-interactively
+- `zen setup --all` — install and link available modules non-interactively (managed tools requires APT on Linux)
 
 ---
 
@@ -56,14 +58,14 @@ Reloads the active shell configuration (`~/.bashrc`, `~/.zshrc`, or PowerShell `
 | Managed tools | `zen tui`, `zen i --all`, `zen i <tool>`, `zen rm <tool>`, `zen update --all`, `zen upgrade --all`, `zen doctor` |
 | Setup & sync | `zen setup`, `zen sync`, `zen ali`, `zen mcp`, `zen sleep` |
 | Navigation & files | `h [query] [limit]`, `dirsize [path] [limit]`, `mkcd`, `mktouch`, `extract`, `pathadd` |
-| Audit & rerun | `clog`, `cr`, `cmdlog wrap <command...>` |
-| Config & editor | `conf`, `e`, `set_editor` |
+| Audit & rerun | `clog`, `cr` |
+| Config & editor | `conf`, `e`, `gete`, `set_editor` |
 | Clipboard & open | `clip`, `open_target` |
-| Diagnostics | `sysinfo`, `envinfo`, `myip`, `ports`, `portss <port>`, `killport <port>`, `psmem`, `pscpu` |
-| WSL helpers | `winpath`, `opene`, `gete`, `wcp`, `powershell`, `wslcompact` (Windows host) |
+| Diagnostics | `sysinfo`, `envinfo`, `curlip`, `ports_listen`, `portss <port>`, `killport <port>`, `psmem`, `pscpu` |
+| WSL helpers | `winpath`, `opene`, `wcp`, `powershell`, `wslcompact` (Windows host) |
 | AI & skills | `zen ski`, `zen skiv`, `zen skiup`, `skiu` |
 
-See `zen ali` for the interactive alias catalog and `zen mcp` for the MCP orchestrator. Git aliases live in `~/.config/zencli/.gitconfig` through `include.path`.
+See `zen ali` for the alias catalog and `zen mcp` for the MCP orchestrator. Git aliases live in `~/.config/zencli/.gitconfig` through `include.path`.
 
 ---
 

@@ -914,7 +914,7 @@ _zen_go_bin() {
   [[ -n "${ZENCLI_BIN:-}" ]] && candidates+=("$ZENCLI_BIN")
   candidates+=("$root/bin/zencli" "$HOME/.local/bin/zencli")
   for candidate in "${candidates[@]}"; do
-    if [[ -n "$candidate" && -x "$candidate" ]]; then
+    if [[ -n "$candidate" && -f "$candidate" && -x "$candidate" ]]; then
       printf '%s\n' "$candidate"
       return 0
     fi

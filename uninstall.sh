@@ -33,7 +33,7 @@ if [[ -f "$MANIFEST" ]]; then
   echo "Reading install manifest: $MANIFEST"
   if command -v python3 >/dev/null 2>&1; then
     python3 -c '
-import json, os, shutil, sys
+import json, os, re, shutil, sys
 
 manifest_file = sys.argv[1]
 try:
@@ -41,6 +41,41 @@ try:
         data = json.load(f)
 except Exception:
     sys.exit(0)
+
+load_re = re.compile(r"^# Load (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
+unset_re = re.compile(r"^unset _(?:cfg|f) (?:DOTFILES|ZEN|ZENCLI)\s*$")
+end_re = re.compile(r"^# End (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
+
+def strip_zencli_hooks(content):
+    lines = content.splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        marker = load_re.match(lines[i])
+        if marker:
+            name = marker.group(1)
+            j = i + 1
+            end_idx = None
+            while j < len(lines):
+                if load_re.match(lines[j]):
+                    break
+                end_marker = end_re.match(lines[j])
+                if end_marker and end_marker.group(1) == name:
+                    end_idx = j
+                    break
+                if unset_re.match(lines[j]):
+                    end_idx = j
+                    break
+                j += 1
+            if end_idx is not None:
+                i = end_idx + 1
+                while i < len(lines) and not lines[i].strip():
+                    i += 1
+                continue
+        out.append(lines[i])
+        i += 1
+    result = "\n".join(out).rstrip()
+    return result + "\n" if result else ""
 
 # 1. Restore symlinks / backups
 for item in data.get("symlinks", []):
@@ -64,11 +99,10 @@ for rc in data.get("shell_hooks", []):
     if os.path.exists(rc):
         with open(rc, "r") as f:
             content = f.read()
-        import re
-        cleaned = re.sub(r"(?ms)\n*# Load (dotfiles|zen|Zen)\n.*?unset _(cfg|f) (DOTFILES|ZEN)\n*", "", content)
+        cleaned = strip_zencli_hooks(content)
         if cleaned != content:
             with open(rc, "w") as f:
-                f.write(cleaned.strip() + "\n")
+                f.write(cleaned)
             print(f"✔ Cleaned shell hook from: {rc}")
 
 # 3. Unset git includes
@@ -104,10 +138,64 @@ for tool_name, tool_data in data.get("tools", {}).items():
   fi
 fi
 
-# 2. Fallback clean for standard RC if not tracked in manifest
-if [[ -f "$BASHRC" ]] && grep -Eq '# Load (dotfiles|zen|zencli|Zen|ZenCLI)' "$BASHRC" 2>/dev/null; then
-  sed -i -E '/^# Load (dotfiles|zen|zencli|Zen|ZenCLI)$/,/^unset _(cfg|f) (DOTFILES|ZEN|ZENCLI)$/d' "$BASHRC"
-fi
+# 2. Fallback clean for standard RC files if not tracked in manifest
+clean_rc_fallback() {
+  local rc="$1"
+  [[ -f "$rc" ]] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$rc" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+with open(path, "r") as f:
+    content = f.read()
+
+load_re = re.compile(r"^# Load (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
+unset_re = re.compile(r"^unset _(?:cfg|f) (?:DOTFILES|ZEN|ZENCLI)\s*$")
+end_re = re.compile(r"^# End (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
+
+lines = content.splitlines()
+out = []
+i = 0
+while i < len(lines):
+    marker = load_re.match(lines[i])
+    if marker:
+        name = marker.group(1)
+        j = i + 1
+        end_idx = None
+        while j < len(lines):
+            if load_re.match(lines[j]):
+                break
+            end_marker = end_re.match(lines[j])
+            if end_marker and end_marker.group(1) == name:
+                end_idx = j
+                break
+            if unset_re.match(lines[j]):
+                end_idx = j
+                break
+            j += 1
+        if end_idx is not None:
+            i = end_idx + 1
+            while i < len(lines) and not lines[i].strip():
+                i += 1
+            continue
+    out.append(lines[i])
+    i += 1
+
+result = "\n".join(out).rstrip()
+cleaned = (result + "\n") if result else ""
+if cleaned != content:
+    with open(path, "w") as f:
+        f.write(cleaned)
+    print(f"✔ Cleaned shell hook from: {path}")
+PY
+  else
+    sed -i -E '/^# Load (dotfiles|zen|zencli|Zen|ZenCLI)$/,/^(unset _(cfg|f) (DOTFILES|ZEN|ZENCLI)|# End (dotfiles|zen|zencli|Zen|ZenCLI))$/d' "$rc"
+  fi
+}
+for rc in "$BASHRC" "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.zshrc"; do
+  clean_rc_fallback "$rc"
+done
 
 GIT_CONFIG_FILE="$DIR/.gitconfig"
 OLD_GIT_ALIASES_FILE="$DIR/.gitconfig_aliases"

@@ -95,6 +95,7 @@ Commands:
   check [--all] [tool...]          Local inventory check (no network)
   install [--all] [--scope user|system] [tool...]
   update  [--all] [--scope user|system] [tool...]
+  update  self [--check]           Update the zencli binary itself from GitHub Releases
   remove  [tool...]
   tui                              Minimal interactive TUI
   version                          Print zencli version`)
@@ -170,6 +171,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	commandArgs := rest[1:]
 	if command == "version" || command == "--version" || command == "-v" {
 		fmt.Fprintln(stdout, version)
+		return 0
+	}
+	if command == "update" && len(commandArgs) > 0 && commandArgs[0] == "self" {
+		checkOnly := false
+		for _, a := range commandArgs[1:] {
+			switch a {
+			case "--check":
+				checkOnly = true
+			default:
+				fmt.Fprintf(stderr, "Error: unknown flag %q for 'update self'\n", a)
+				return 2
+			}
+		}
+		if err := kernel.SelfUpdate(context.Background(), kernel.SelfUpdateOptions{
+			CurrentVersion: version,
+			CheckOnly:      checkOnly,
+			Out:            stdout,
+		}); err != nil {
+			fmt.Fprintln(stderr, "Error:", err)
+			return 1
+		}
 		return 0
 	}
 

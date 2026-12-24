@@ -1054,6 +1054,10 @@ _zen_cmd_remove() {
 }
 
 _zen_cmd_update() {
+  if [[ "${1:-}" == "self" ]]; then
+    _zen_go_cmd update "$@"
+    return $?
+  fi
   local check_all=0
   if [[ "${1:-}" == "--all" || "${1:-}" == "-a" ]]; then
     check_all=1

@@ -34,11 +34,6 @@ jobs:
       - name: Build binary
         run: make build
 
-      - name: Cross-compile release assets
-        env:
-          ZENCLI_DIST: ${{ runner.temp }}/zencli-dist
-        run: make cross
-
       - name: Check shell syntax
         run: bash -n install.sh uninstall.sh scripts/build-release.sh
 

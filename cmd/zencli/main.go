@@ -181,6 +181,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	env := kernel.CurrentOSEnv()
 	store := manifest.New(opts.manifestPath)
 	manager := kernel.NewManager(cat, store, env, stdout)
+	manager.LogDir = kernel.DefaultLogDir(env)
 	if isTerminal(os.Stdin) {
 		manager.PromptScope = scopePrompter(stdout, os.Stdin)
 	}

@@ -217,6 +217,19 @@ func validateTool(t *Tool) error {
 		if t.Pkg != "" || t.Instructions != "" {
 			return fmt.Errorf("method remote does not accept pkg or instructions")
 		}
+	case "recipe":
+		if t.Pkg == "" {
+			return fmt.Errorf("method recipe requires pkg (recipe id)")
+		}
+		if strings.ContainsAny(t.Pkg, " \t") {
+			return fmt.Errorf("method recipe pkg must not contain whitespace")
+		}
+		if t.Scope != "system" {
+			return fmt.Errorf("method recipe requires scope=system")
+		}
+		if t.Target != "" || t.URL != "" || t.Kind != "" || t.SHA256 != "" || t.Instructions != "" {
+			return fmt.Errorf("method recipe does not accept target, url, kind, sha256, or instructions")
+		}
 	case "manual":
 		if t.Instructions == "" {
 			return fmt.Errorf("method manual requires instructions")
@@ -322,6 +335,8 @@ func (t Tool) SourceDescription() string {
 		return "winget package " + t.Pkg
 	case "remote":
 		return t.Kind + " " + t.URL
+	case "recipe":
+		return "recipe " + t.Pkg
 	case "manual":
 		return "manual instructions"
 	default:

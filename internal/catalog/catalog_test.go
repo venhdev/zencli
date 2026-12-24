@@ -22,7 +22,7 @@ func TestLoadRepositoryCatalog(t *testing.T) {
 	}
 	for _, tool := range c.Tools {
 		switch tool.Method {
-		case "apt", "winget", "remote", "manual":
+		case "apt", "winget", "remote", "recipe", "manual":
 		default:
 			t.Fatalf("unexpected method %q for %s", tool.Method, tool.ID)
 		}
@@ -47,12 +47,16 @@ func TestLoadRepositoryCatalog(t *testing.T) {
 	if _, ok := c.Match("windows", "git"); ok {
 		t.Fatal("linux-only tool matched windows platform")
 	}
+	if docker, ok := c.Match("linux", "docker"); !ok || docker.Method != "recipe" || docker.Pkg != "docker-engine" || docker.Scope != "system" {
+		t.Fatalf("expected linux docker recipe entry, got %#v %v", docker, ok)
+	}
 }
 
 func TestParseInvalidCatalogs(t *testing.T) {
 	validApt := row("a", "a", "linux", "apt", "a", "", "", "system", "", "a --version")
 	validWinget := row("w", "w", "windows", "winget", "Pkg", "", "", "user,system", "", "w --version")
 	validRemote := row("t", "t", "linux", "remote", "", "https://example.invalid/t-{arch}.tar.gz", "binary", "user", "~/.local/bin/t", "t --version")
+	validRecipe := row("r", "r", "linux", "recipe", "example-recipe", "", "", "system", "", "r --version")
 	cases := []struct {
 		name  string
 		lines []string
@@ -78,6 +82,14 @@ func TestParseInvalidCatalogs(t *testing.T) {
 		{"remote-pkg", []string{row("t", "t", "linux", "remote", "pkg", "https://example.invalid/tool", "binary", "user", "~/.local/bin/t", "t --version")}},
 		{"manual-instructions", []string{row("m", "m", "windows", "manual", "", "", "", "", "", "m --version")}},
 		{"manual-scope", []string{row("m", "m", "windows", "manual", "", "", "", "user", "", "m --version", "", "do it")}},
+		{"recipe-missing-pkg", []string{row("r", "r", "linux", "recipe", "", "", "", "system", "", "r --version")}},
+		{"recipe-pkg-whitespace", []string{row("r", "r", "linux", "recipe", "bad recipe", "", "", "system", "", "r --version")}},
+		{"recipe-scope", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "user", "", "r --version")}},
+		{"recipe-target", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "system", "/tmp/r", "r --version")}},
+		{"recipe-url", []string{row("r", "r", "linux", "recipe", "example-recipe", "https://example.invalid", "", "system", "", "r --version")}},
+		{"recipe-kind", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "binary", "system", "", "r --version")}},
+		{"recipe-sha256", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "system", "", "r --version", strings.Repeat("a", 64))}},
+		{"recipe-instructions", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "system", "", "r --version", "", "manual")}},
 		{"malformed-alias", []string{row("a", "a", "linux", "apt", "a", "", "", "system", "", "a --version", "", "", "a,")}},
 	}
 	for _, tc := range cases {
@@ -88,19 +100,22 @@ func TestParseInvalidCatalogs(t *testing.T) {
 			}
 		})
 	}
-	raw := Header + "\n" + validApt + "\n" + validWinget + "\n" + validRemote + "\n"
+	raw := Header + "\n" + validApt + "\n" + validWinget + "\n" + validRemote + "\n" + validRecipe + "\n"
 	c, err := Parse(strings.NewReader(raw), "ok.catalog")
 	if err != nil {
 		t.Fatalf("valid catalog rejected: %v", err)
 	}
-	if len(c.Tools) != 3 {
-		t.Fatalf("expected 3 tools, got %d", len(c.Tools))
+	if len(c.Tools) != 4 {
+		t.Fatalf("expected 4 tools, got %d", len(c.Tools))
 	}
 }
 
 func TestMethodHelpers(t *testing.T) {
 	if got := (Tool{Method: "apt", Pkg: "git"}).SourceDescription(); got != "apt package git" {
 		t.Fatalf("unexpected source description: %q", got)
+	}
+	if got := (Tool{Method: "recipe", Pkg: "docker-engine"}).SourceDescription(); got != "recipe docker-engine" {
+		t.Fatalf("unexpected recipe source description: %q", got)
 	}
 	if got := (Tool{Method: "manual"}).SourceDescription(); got != "manual instructions" {
 		t.Fatalf("unexpected manual source description: %q", got)

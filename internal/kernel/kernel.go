@@ -25,6 +25,18 @@ type Executor interface {
 	LookPath(name string) (string, error)
 }
 
+// StreamingExecutor is an optional Executor extension that streams stdout and
+// stderr directly to out while a command executes.
+type StreamingExecutor interface {
+	RunStream(ctx context.Context, out io.Writer, name string, args ...string) error
+}
+
+// InteractiveExecutor is an optional Executor extension for commands that need
+// direct terminal stdio (for example, `sudo -v`).
+type InteractiveExecutor interface {
+	RunInteractive(ctx context.Context, name string, args ...string) error
+}
+
 // RealExecutor executes real processes using the host platform.
 type RealExecutor struct{}
 
@@ -33,6 +45,25 @@ func (RealExecutor) Run(ctx context.Context, name string, args ...string) (strin
 	cmd := exec.CommandContext(ctx, name, args...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// RunStream executes a command while streaming combined stdout and stderr to out.
+func (RealExecutor) RunStream(ctx context.Context, out io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if out != nil {
+		cmd.Stdout = out
+		cmd.Stderr = out
+	}
+	return cmd.Run()
+}
+
+// RunInteractive executes a command attached directly to the user's terminal.
+func (RealExecutor) RunInteractive(ctx context.Context, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
 }
 
 // LookPath resolves a command on PATH.
@@ -67,6 +98,7 @@ type Manager struct {
 	Store       *manifest.Store
 	Env         OSEnv
 	Out         io.Writer
+	LogDir      string
 	HTTPClient  *http.Client
 	PromptScope func(tool catalog.Tool) (string, error)
 
@@ -119,6 +151,16 @@ func (m *Manager) run(ctx context.Context, name string, args ...string) error {
 		return fmt.Errorf("command failed: %s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
+}
+
+func (m *Manager) runStream(ctx context.Context, name string, args ...string) error {
+	if se, ok := m.Env.Exec.(StreamingExecutor); ok {
+		if err := se.RunStream(ctx, m.Out, name, args...); err != nil {
+			return fmt.Errorf("command failed: %s %s: %w", name, strings.Join(args, " "), err)
+		}
+		return nil
+	}
+	return m.run(ctx, name, args...)
 }
 
 func (m *Manager) loadData() (map[string]any, error) {
@@ -352,6 +394,8 @@ func (m *Manager) Install(ctx context.Context, tool catalog.Tool, scopeOverride 
 		return m.installWinget(ctx, tool, scope)
 	case "remote":
 		return m.installRemote(ctx, tool)
+	case "recipe":
+		return m.installRecipe(ctx, tool)
 	case "manual":
 		m.printf("Manual installation required for %s: %s\n", tool.Cmd, tool.Instructions)
 		return nil
@@ -377,6 +421,8 @@ func (m *Manager) Update(ctx context.Context, tool catalog.Tool, scopeOverride s
 		return m.updateWinget(ctx, tool, scope)
 	case "remote":
 		return m.updateRemote(ctx, tool)
+	case "recipe":
+		return m.updateRecipe(ctx, tool)
 	case "manual":
 		return fmt.Errorf("manual tool %s has no update lifecycle: %s", tool.Cmd, tool.Instructions)
 	default:
@@ -401,6 +447,8 @@ func (m *Manager) Remove(ctx context.Context, tool catalog.Tool, scopeOverride s
 		return m.removeWinget(ctx, tool, scope)
 	case "remote":
 		return m.removeRemote(ctx, tool)
+	case "recipe":
+		return m.removeRecipe(ctx, tool)
 	case "manual":
 		return fmt.Errorf("manual tool %s has no remove lifecycle: %s", tool.Cmd, tool.Instructions)
 	default:

@@ -114,6 +114,7 @@ func Run(opts Options) error {
 	env := kernel.CurrentOSEnv()
 	store := manifest.New(opts.ManifestPath)
 	mgr := kernel.NewManager(cat, store, env, opts.Out)
+	mgr.LogDir = kernel.DefaultLogDir(env)
 	m := newModel(opts, mgr, env.Platform)
 	if opts.Exec != nil {
 		m.execFn = opts.Exec

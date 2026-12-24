@@ -2,8 +2,9 @@
 # Flat pipe-delimited catalog consumed by the Go kernel at runtime.
 # Method rules:
 #   apt     pkg; scope must be system
-#   winget  pkg; scope user, system, or user|system (prompt on install)
+#   winget  pkg; scope user, system, or user,system (prompt on install)
 #   remote  https url, kind script|binary, scope user, target required; optional 64-hex sha256
+#   recipe  pkg (registered recipe id); scope must be system
 #   manual  instructions only; no install/update/remove lifecycle
 # URL placeholders: {arch}, {os}, {arch_rust}, {os_lower}. Versioned {ver} URLs are not supported.
 id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases
@@ -20,6 +21,7 @@ claude|claude|linux|remote||https://claude.ai/install.sh|script|user|~/.local/bi
 opencode|opencode|linux|remote||https://opencode.ai/v2/install|script|user|~/.opencode/bin/opencode|opencode --version|||
 agy|agy|linux|remote||https://antigravity.google/cli/install.sh|script|user|~/.local/bin/agy|agy --version|||
 zenf|zenf|linux|manual||||||zenf --version||See https://github.com/venhdev/zenforge for installation|zenforge
+docker|docker|linux|recipe|docker-engine|||system||docker --version|||docker-ce
 claude|claude|windows|remote||https://claude.ai/install.ps1|script|user|%USERPROFILE%\.local\bin\claude.exe|claude --version|||claude-code,claude_code
 codex|codex|windows|remote||https://chatgpt.com/codex/install.ps1|script|user|%USERPROFILE%\.local\bin\codex.exe|codex --version|||
 opencode|opencode|windows|manual||||||opencode --version||On Windows, use WSL or Git Bash with: bash <(curl -fsSL https://opencode.ai/v2/install)|

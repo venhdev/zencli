@@ -171,3 +171,22 @@ func TestNonInteractiveRunReturnsCleanly(t *testing.T) {
 		t.Fatalf("missing fallback message: %q", out.String())
 	}
 }
+
+func TestWindowSizeSummaryTruncationAndRefresh(t *testing.T) {
+	dir := t.TempDir()
+	longTarget := filepath.Join(dir, "very/long/nested/directory/structure/for/binary/toolname")
+	rows := "tool1|tool1|linux|remote||https://example.invalid/t1|binary|user|" + longTarget + "|tool1 --version|||\n" +
+		"mtool|mtool|linux|manual||||||mtool --version||Do manual thing|\n"
+	m, _ := newTestModel(t, "linux", rows, nil)
+	m.Update(tea.WindowSizeMsg{Width: 72, Height: 24})
+	view := m.View()
+	for _, want := range []string{"╭", "╰", "linux/amd64", "1 missing", "1 manual", "...", "r Refresh"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("polished view missing %q:\n%s", want, view)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if !strings.Contains(m.status, "Refreshed") {
+		t.Fatalf("expected refresh status, got %q", m.status)
+	}
+}

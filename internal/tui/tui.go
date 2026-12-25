@@ -61,6 +61,9 @@ type model struct {
 	opts      Options
 	manager   *kernel.Manager
 	platform  string
+	arch      string
+	width     int
+	height    int
 	rows      []row
 	cursor    int
 	screen    screen
@@ -75,7 +78,27 @@ type model struct {
 var (
 	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	dimStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	hdrStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("7"))
+	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	infoStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	recipeTag  = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
+	cursorMark = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6")).Render("▸")
+	activeRow  = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("236"))
+	labelStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("8")).Width(8)
+	panelStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("8")).
+			Padding(0, 1)
+	confirmBorder = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("6")).
+			Padding(0, 1)
+	dangerBorder = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("1")).
+			Padding(0, 1)
 )
 
 func isTerminal(f *os.File) bool {
@@ -137,7 +160,7 @@ func Run(opts Options) error {
 }
 
 func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
-	m := &model{opts: opts, manager: mgr, platform: platform}
+	m := &model{opts: opts, manager: mgr, platform: platform, arch: mgr.Env.Arch}
 	m.refresh()
 	return m
 }
@@ -172,12 +195,14 @@ func (m *model) Init() tea.Cmd {
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
 		return m, nil
 	case execDoneMsg:
 		if msg.err != nil {
-			m.status = warnStyle.Render(fmt.Sprintf("%s %s failed: %v", msg.action, msg.tool, msg.err))
+			m.status = errStyle.Render(fmt.Sprintf("✗ %s %s failed: %v", msg.action, msg.tool, msg.err))
 		} else {
-			m.status = fmt.Sprintf("%s %s completed", msg.action, msg.tool)
+			m.status = okStyle.Render(fmt.Sprintf("✓ %s %s completed", msg.action, msg.tool))
 		}
 		m.refresh()
 		m.screen = screenList
@@ -208,6 +233,9 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 				m.screen = screenActions
 				m.actionCur = 0
 			}
+		case "r":
+			m.refresh()
+			m.status = dimStyle.Render("↻ Refreshed local probes")
 		case "q", "esc":
 			return m, tea.Quit
 		}
@@ -319,86 +347,268 @@ func stateLabel(probe kernel.ProbeResult) string {
 	return "installed"
 }
 
+func stateStyled(state string) string {
+	switch state {
+	case "installed":
+		return okStyle.Render("● installed")
+	case "missing":
+		return warnStyle.Render("○ missing")
+	case "manual":
+		return infoStyle.Render("◆ manual")
+	case "error":
+		return errStyle.Render("✗ error")
+	default:
+		return state
+	}
+}
+
+func truncate(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max <= 3 {
+		return string(r[:max])
+	}
+	return string(r[:max-3]) + "..."
+}
+
+func (m *model) innerWidth() int {
+	w := m.width
+	if w <= 0 {
+		w = 88
+	}
+	// Account for rounded border (2) + horizontal padding (2) + safety margin (2).
+	w -= 6
+	if w < 44 {
+		w = 44
+	}
+	if w > 110 {
+		w = 110
+	}
+	return w
+}
+
+func (m *model) summaryLine() string {
+	installed, missing, manual, errored := 0, 0, 0, 0
+	for _, item := range m.rows {
+		switch stateLabel(item.probe) {
+		case "installed":
+			installed++
+		case "missing":
+			missing++
+		case "manual":
+			manual++
+		case "error":
+			errored++
+		}
+	}
+	envLabel := m.platform
+	if m.arch != "" {
+		envLabel = m.platform + "/" + m.arch
+	}
+	parts := []string{envLabel}
+	if installed > 0 {
+		parts = append(parts, okStyle.Render(fmt.Sprintf("%d installed", installed)))
+	}
+	if missing > 0 {
+		parts = append(parts, warnStyle.Render(fmt.Sprintf("%d missing", missing)))
+	}
+	if manual > 0 {
+		parts = append(parts, infoStyle.Render(fmt.Sprintf("%d manual", manual)))
+	}
+	if errored > 0 {
+		parts = append(parts, errStyle.Render(fmt.Sprintf("%d error", errored)))
+	}
+	return strings.Join(parts, dimStyle.Render(" · "))
+}
+
 func (m *model) View() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("ZenCLI Developer Tools"))
-	b.WriteString("\n\n")
+	innerW := m.innerWidth()
+	title := titleStyle.Render("ZenCLI Developer Tools")
+	summary := m.summaryLine()
+	gap := innerW - lipgloss.Width(title) - lipgloss.Width(summary)
+	var header string
+	if gap >= 2 {
+		header = title + strings.Repeat(" ", gap) + summary
+	} else {
+		header = title + "\n" + summary
+	}
+	divider := dimStyle.Render(strings.Repeat("─", innerW))
+
+	var body strings.Builder
+	var footer string
 	switch m.screen {
 	case screenList:
-		m.viewList(&b)
+		footer = m.viewList(&body, innerW)
 	case screenActions:
-		m.viewActions(&b)
+		footer = m.viewActions(&body)
 	case screenScope:
-		m.viewScope(&b)
+		footer = m.viewScope(&body)
 	case screenConfirm:
-		m.viewConfirm(&b)
+		footer = m.viewConfirm(&body, innerW)
 	}
+
+	sections := []string{header, divider, strings.TrimRight(body.String(), "\n")}
 	if m.status != "" {
-		b.WriteString("\n" + m.status + "\n")
+		sections = append(sections, divider, m.status)
 	}
-	return b.String()
+	sections = append(sections, divider, dimStyle.Render(footer))
+
+	box := panelStyle
+	if m.screen == screenConfirm {
+		if m.action == actionRemove {
+			box = dangerBorder
+		} else {
+			box = confirmBorder
+		}
+	}
+	return box.Render(strings.Join(sections, "\n")) + "\n"
 }
 
-func (m *model) viewList(b *strings.Builder) {
+func (m *model) viewList(b *strings.Builder, innerW int) string {
 	if len(m.rows) == 0 {
 		b.WriteString("No tools in catalog for " + m.platform + ".\n")
-	} else {
-		fmt.Fprintf(b, "%-12s %-10s %-9s %-12s %-12s %s\n", "COMMAND", "STATE", "VERSION", "METHOD", "SCOPE", "TARGET")
-		for i, item := range m.rows {
-			prefix := "  "
-			if i == m.cursor {
-				prefix = "> "
-			}
-			version := item.probe.Version
-			if version == "" {
-				version = "-"
-			}
-			scope := item.probe.Scope
-			if scope == "" {
-				scope = item.tool.Scope
-			}
-			if scope == "" {
-				scope = "-"
-			}
-			target := item.tool.Target
-			if target == "" {
-				target = "(PATH)"
-			}
-			fmt.Fprintf(b, "%s%-10s %-10s %-9s %-12s %-12s %s\n", prefix, item.tool.Cmd, stateLabel(item.probe), version, item.tool.Method, scope, target)
+		return "r Refresh · q/Esc Quit"
+	}
+
+	cmdW, stateW, verW, methodW, scopeW := len("COMMAND"), 11, len("VERSION"), len("METHOD"), len("SCOPE")
+	for _, item := range m.rows {
+		if n := len(item.tool.Cmd); n > cmdW {
+			cmdW = n
+		}
+		if v := item.probe.Version; len(v) > verW {
+			verW = len(v)
+		}
+		if n := len(item.tool.Method); n > methodW {
+			methodW = n
+		}
+		s := item.probe.Scope
+		if s == "" {
+			s = item.tool.Scope
+		}
+		if len(s) > scopeW {
+			scopeW = len(s)
 		}
 	}
-	b.WriteString("\n" + dimStyle.Render("[↑/k] Up  [↓/j] Down  [Enter] Actions  [q/Esc] Quit") + "\n")
+	// Columns: prefix(2) + cmd + sp(2) + state + sp(2) + ver + sp(2) + method + sp(2) + scope + sp(2) + target
+	used := 2 + cmdW + 2 + stateW + 2 + verW + 2 + methodW + 2 + scopeW + 2
+	targetW := innerW - used
+	if targetW < 10 {
+		targetW = 10
+	}
+
+	hdr := fmt.Sprintf("  %-*s  %-*s  %-*s  %-*s  %-*s  %s",
+		cmdW, "COMMAND", stateW, "STATE", verW, "VERSION", methodW, "METHOD", scopeW, "SCOPE", "TARGET")
+	b.WriteString(hdrStyle.Render(hdr) + "\n")
+	b.WriteString(dimStyle.Render(strings.Repeat("─", innerW)) + "\n")
+
+	for i, item := range m.rows {
+		prefix := "  "
+		if i == m.cursor {
+			prefix = cursorMark + " "
+		}
+		state := stateLabel(item.probe)
+		stateCell := stateStyled(state)
+		if pad := stateW - lipgloss.Width(stateCell); pad > 0 {
+			stateCell += strings.Repeat(" ", pad)
+		}
+		version := item.probe.Version
+		if version == "" {
+			version = "-"
+		}
+		scope := item.probe.Scope
+		if scope == "" {
+			scope = item.tool.Scope
+		}
+		if scope == "" {
+			scope = "-"
+		}
+		target := item.tool.Target
+		if target == "" {
+			target = "(PATH)"
+		}
+		target = truncate(target, targetW)
+
+		methodCell := fmt.Sprintf("%-*s", methodW, item.tool.Method)
+		if item.tool.Method == "recipe" {
+			methodCell = recipeTag.Render(methodCell)
+		}
+
+		line := fmt.Sprintf("%s%-*s  %s  %-*s  %s  %s  %s",
+			prefix,
+			cmdW, item.tool.Cmd,
+			stateCell,
+			verW, version,
+			methodCell,
+			dimStyle.Render(fmt.Sprintf("%-*s", scopeW, scope)),
+			dimStyle.Render(target),
+		)
+		if i == m.cursor {
+			line = activeRow.Render(line)
+		}
+		b.WriteString(line + "\n")
+	}
+	return "↑/k Up · ↓/j Down · Enter Actions · r Refresh · q/Esc Quit"
 }
 
-func (m *model) viewActions(b *strings.Builder) {
+func (m *model) viewActions(b *strings.Builder) string {
 	tool := m.rows[m.cursor].tool
-	fmt.Fprintf(b, "Tool: %s (%s, %s)\n\n", tool.Cmd, tool.Method, tool.Scope)
+	scope := tool.Scope
+	if scope == "" {
+		scope = "-"
+	}
+	methodTag := tool.Method
+	if tool.Method == "recipe" {
+		methodTag = recipeTag.Render(tool.Method)
+	}
+	fmt.Fprintf(b, "%s  %s\n\n", titleStyle.Render(tool.Cmd), dimStyle.Render("("+methodTag+", "+scope+")"))
 	for i, a := range actions {
 		prefix := "  "
-		if i == m.actionCur {
-			prefix = "> "
-		}
 		label := strings.ToUpper(string(a[:1])) + string(a[1:])
-		fmt.Fprintf(b, "%s%s\n", prefix, label)
+		if i == m.actionCur {
+			prefix = cursorMark + " "
+			if a == actionRemove {
+				label = errStyle.Bold(true).Render(label)
+			} else {
+				label = lipgloss.NewStyle().Bold(true).Render(label)
+			}
+		} else if a == actionRemove {
+			label = errStyle.Render(label)
+		}
+		line := prefix + label
+		if i == m.actionCur {
+			line = activeRow.Render(line)
+		}
+		b.WriteString(line + "\n")
 	}
-	b.WriteString("\n" + dimStyle.Render("[↑/k] Up  [↓/j] Down  [Enter] Select  [Esc] Back") + "\n")
+	return "↑/k Up · ↓/j Down · Enter Select · Esc Back"
 }
 
-func (m *model) viewScope(b *strings.Builder) {
+func (m *model) viewScope(b *strings.Builder) string {
 	tool := m.rows[m.cursor].tool
-	fmt.Fprintf(b, "Select winget scope for %s (%s):\n\n", tool.Cmd, tool.Pkg)
+	fmt.Fprintf(b, "Select winget scope for %s %s\n\n", titleStyle.Render(tool.Cmd), dimStyle.Render("("+tool.Pkg+")"))
 	options := []string{"user", "system"}
 	for i, opt := range options {
 		prefix := "  "
+		label := opt
 		if i == m.scopeCur {
-			prefix = "> "
+			prefix = cursorMark + " "
+			label = lipgloss.NewStyle().Bold(true).Render(opt)
 		}
-		fmt.Fprintf(b, "%s%s\n", prefix, opt)
+		line := prefix + label
+		if i == m.scopeCur {
+			line = activeRow.Render(line)
+		}
+		b.WriteString(line + "\n")
 	}
-	b.WriteString("\n" + dimStyle.Render("[↑/↓] Choose  [Enter] Confirm  [Esc] Back") + "\n")
+	return "↑/↓ Choose · Enter Confirm · Esc Back"
 }
 
-func (m *model) viewConfirm(b *strings.Builder) {
+func (m *model) viewConfirm(b *strings.Builder, innerW int) string {
 	item := m.rows[m.cursor]
 	tool := item.tool
 	target := tool.Target
@@ -409,14 +619,21 @@ func (m *model) viewConfirm(b *strings.Builder) {
 	if scope == "" {
 		scope = "-"
 	}
-	fmt.Fprintf(b, "Confirm %s\n\n", strings.ToUpper(string(m.action)))
-	fmt.Fprintf(b, "Tool   : %s\n", tool.Cmd)
-	fmt.Fprintf(b, "Method : %s\n", tool.Method)
-	fmt.Fprintf(b, "Source : %s\n", tool.SourceDescription())
-	fmt.Fprintf(b, "Target : %s\n", target)
-	fmt.Fprintf(b, "Scope  : %s\n", scope)
-	if tool.Method == "manual" {
-		fmt.Fprintf(b, "Notes  : %s\n", tool.Instructions)
+	header := titleStyle.Render("Confirm " + strings.ToUpper(string(m.action)))
+	if m.action == actionRemove {
+		header = errStyle.Bold(true).Render("Confirm " + strings.ToUpper(string(m.action)))
 	}
-	b.WriteString("\n" + dimStyle.Render("[Enter] Execute  [Esc] Back") + "\n")
+	b.WriteString(header + "\n\n")
+	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Tool"), tool.Cmd)
+	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Method"), tool.Method)
+	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Source"), tool.SourceDescription())
+	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Target"), truncate(target, innerW-10))
+	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Scope"), scope)
+	if tool.Method == "manual" {
+		fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Notes"), tool.Instructions)
+	}
+	if tool.Method == "recipe" && m.action == actionInstall {
+		b.WriteString("\n" + warnStyle.Render("Note: recipe steps stream live output and save a log under ~/.local/state/zencli/logs/.") + "\n")
+	}
+	return "Enter Execute · Esc Back"
 }

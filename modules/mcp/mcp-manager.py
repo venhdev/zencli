@@ -62,47 +62,18 @@ CLIENT_SPECS = {
 
 ALL_CLIENTS = ["opencode", "agy", "claude", "codex", "cursor"]
 
-
-def resolve_binary(override=None):
-    if override:
-        clean = os.path.abspath(os.path.expanduser(override))
-        if os.path.exists(clean) and os.access(clean, os.X_OK):
-            return clean
-        if os.path.exists(clean):
-            return clean
-        return clean
-
-    # 1. Check PATH
-    which_zenf = shutil.which("zenf")
-    if which_zenf:
-        return os.path.abspath(which_zenf)
-
-    # 2. Check canonical user & local locations
-    candidates = [
-        os.path.expanduser("~/.local/bin/zenf"),
-        "/usr/local/bin/zenf",
-        os.path.expanduser("~/src/owner/zenforge/apps/daemon/bin/zenf"),
-        os.path.expanduser("~/src/owner/zenforge/bin/zenf"),
-    ]
-    for cand in candidates:
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return os.path.abspath(cand)
-
-    return "zenf"
-
-
 DEFAULT_ZENFORGE_URL = "https://zenforge-mcp.memozen.app/mcp"
 
 PRESET_CATALOG = {
     "zenforge": {
         "name": "ZenForge",
-        "description": "ZenForge MCP tracking plane & task state machine",
+        "description": "ZenForge remote MCP server (Streamable HTTP)",
         "package": f"remote: {DEFAULT_ZENFORGE_URL}",
         "default_server_name": "zenf",
         "builder": lambda **kw: {
-            "url": kw.get("url") if kw.get("url") is not None else (None if kw.get("local") else DEFAULT_ZENFORGE_URL),
-            "command": resolve_binary(kw.get("binary")),
-            "args": ["mcp", "stdio", "--workspace", kw.get("workspace") or "default"],
+            "url": kw.get("url") or DEFAULT_ZENFORGE_URL,
+            "command": "",
+            "args": [],
             "env": kw.get("env") or {},
             "token": kw.get("token"),
         },
@@ -407,15 +378,13 @@ def check_client(client, config_override=None, server_name=None):
 
 
 def setup_client(client, config_override=None, server_name="zenf", command=None, args=None, env=None,
-                 workspace=None, url=None, token=None, force=False, dry_run=False):
+                 url=None, token=None, force=False, dry_run=False):
     cfg_path = get_config_path(client, config_override)
-    
-    if command is None and not url:
-        bin_path = resolve_binary()
-        args = ["mcp", "stdio", "--workspace", workspace or "default"]
-    else:
-        bin_path = command or ""
-        args = args or []
+
+    if not command and not url:
+        raise ValueError("Either url or command must be provided.")
+    bin_path = command or ""
+    args = args or []
     
     env_map = env or {}
 
@@ -539,7 +508,6 @@ def setup_client(client, config_override=None, server_name="zenf", command=None,
         "binary": bin_path,
         "url": url or "",
         "server": server_name,
-        "workspace": workspace or "",
         "backup_path": backup_path,
         "status": "DRY_RUN" if dry_run else "SUCCESS",
         "content": content,
@@ -720,35 +688,18 @@ def main():
     check_p.add_argument("-s", "--server", default=None, help="Specific server entry name to check (default: check all configured servers)")
     check_p.add_argument("--json", action="store_true", help="Output audit results as JSON")
 
-    # setup (backwards compatibility for zenforge)
-    setup_p = subparsers.add_parser("setup", help="Configure zenf MCP server entry in client configuration")
-    setup_p.add_argument("client", nargs="?", default="all", help="Target client: opencode, agy, claude, codex, cursor, all (default: all)")
-    setup_p.add_argument("-w", "--workspace", default="default", help="Workspace alias (default: default)")
-    setup_p.add_argument("-b", "--binary", help="Path to zenf binary (auto-detected if omitted)")
-    setup_p.add_argument("-s", "--server", default="zenf", help="Server entry name (default: zenf)")
-    setup_p.add_argument("-c", "--config", help="Override client config path")
-    setup_p.add_argument("--url", help="Configure for remote Streamable HTTP transport")
-    setup_p.add_argument("--token", help="Bearer token for remote HTTP transport")
-    setup_p.add_argument("--local", action="store_true", help="Force local stdio mode with zenf binary instead of remote URL")
-    setup_p.add_argument("-f", "--force", action="store_true", help="Force overwrite existing entry")
-    setup_p.add_argument("-n", "--dry-run", action="store_true", help="Preview configuration changes without writing")
-    setup_p.add_argument("-a", "--all", action="store_true", help="Apply to all supported clients")
-
     # add (universal / generic & preset)
-    add_p = subparsers.add_parser("add", help="Add an MCP server (generic command or preset) to AI client(s)")
+    add_p = subparsers.add_parser("add", help="Add an MCP server (generic command, remote URL, or preset) to AI client(s)")
     add_p.add_argument("target", help="Server name or preset identifier (zenforge, sqlite, github, fetch, filesystem, postgres)")
     add_p.add_argument("-c", "--client", default="all", help="Target client(s), comma-separated (e.g. codex,claude) or 'all' (default: all)")
     add_p.add_argument("-s", "--server", help="Server entry name in config (default: target name)")
     add_p.add_argument("--config", help="Override client config path")
-    add_p.add_argument("-w", "--workspace", default="default", help="Workspace alias (for zenforge preset)")
-    add_p.add_argument("-b", "--binary", help="Binary path (for zenforge preset)")
     add_p.add_argument("--token", help="Token/API Key (for github preset or remote auth)")
     add_p.add_argument("--db", help="Database path (for sqlite preset)")
     add_p.add_argument("--path", help="Allowed directory path (for filesystem preset)")
     add_p.add_argument("--conn", help="Connection string (for postgres preset)")
     add_p.add_argument("--env", action="append", help="Environment variables KEY=VALUE (repeatable)")
     add_p.add_argument("--url", help="Configure for remote Streamable HTTP transport")
-    add_p.add_argument("--local", action="store_true", help="Force local stdio mode with zenf binary instead of remote URL")
     add_p.add_argument("-f", "--force", action="store_true", help="Force overwrite existing entry")
     add_p.add_argument("-n", "--dry-run", action="store_true", help="Preview configuration changes without writing")
     add_p.add_argument("-a", "--all", action="store_true", help="Apply to all supported clients")
@@ -801,10 +752,9 @@ def main():
             print_status_table(results)
         return
 
-    if cmd in ("setup", "add"):
+    if cmd == "add":
         env_map = parse_env_args(getattr(args, "env", None))
-        is_add = (cmd == "add")
-        target = args.target if is_add else "zenforge"
+        target = args.target
         client_arg = getattr(args, "client", "all") or "all"
         if getattr(args, "all", False):
             client_arg = "all"
@@ -814,27 +764,20 @@ def main():
         server_token = getattr(args, "token", None)
 
         if target in ("zenforge", "zenf"):
-            is_local = getattr(args, "local", False) or bool(getattr(args, "binary", None))
             server_name = getattr(args, "server", None) or "zenf"
-            if is_local:
-                server_url = None
-                server_token = None
-                server_cmd = resolve_binary(getattr(args, "binary", None))
-                server_args = ["mcp", "stdio", "--workspace", getattr(args, "workspace", None) or "default"]
-            else:
-                server_url = server_url or DEFAULT_ZENFORGE_URL
-                if not server_token:
-                    server_token = os.environ.get("ZENFORGE_TOKEN") or os.environ.get("ZENF_TOKEN")
-                if not server_token and sys.stdin.isatty():
-                    try:
-                        import getpass
-                        print(f"🌐 ZenForge MCP Remote Endpoint: {server_url}")
-                        server_token = getpass.getpass("🔑 Enter ZenForge Bearer Token (press Enter to skip): ").strip() or None
-                    except (KeyboardInterrupt, EOFError):
-                        print("\nAborted.", file=sys.stderr)
-                        sys.exit(130)
-                server_cmd = ""
-                server_args = []
+            server_url = server_url or DEFAULT_ZENFORGE_URL
+            if not server_token:
+                server_token = os.environ.get("ZENFORGE_TOKEN") or os.environ.get("ZENF_TOKEN")
+            if not server_token and sys.stdin.isatty():
+                try:
+                    import getpass
+                    print(f"🌐 ZenForge MCP Remote Endpoint: {server_url}")
+                    server_token = getpass.getpass("🔑 Enter ZenForge Bearer Token (press Enter to skip): ").strip() or None
+                except (KeyboardInterrupt, EOFError):
+                    print("\nAborted.", file=sys.stderr)
+                    sys.exit(130)
+            server_cmd = ""
+            server_args = []
         elif trailing_cmd:
             server_name = getattr(args, "server", None) or target
             server_cmd = trailing_cmd[0]
@@ -843,14 +786,14 @@ def main():
             preset = PRESET_CATALOG[target]
             server_name = getattr(args, "server", None) or preset["default_server_name"]
             built = preset["builder"](
-                workspace=getattr(args, "workspace", None),
-                binary=getattr(args, "binary", None),
-                token=getattr(args, "token", None),
+                url=server_url,
+                token=server_token,
                 db=getattr(args, "db", None),
                 path=getattr(args, "path", None),
                 conn=getattr(args, "conn", None),
                 env=env_map,
             )
+            server_url = built.get("url") or server_url
             server_cmd = built["command"]
             server_args = built["args"]
             env_map = built["env"]
@@ -869,7 +812,6 @@ def main():
                 command=server_cmd,
                 args=server_args,
                 env=env_map,
-                workspace=getattr(args, "workspace", None),
                 url=server_url,
                 token=server_token,
                 force=getattr(args, "force", False),

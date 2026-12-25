@@ -20,7 +20,6 @@ codex|codex|linux|remote||https://chatgpt.com/codex/install.sh|script|user|~/.lo
 claude|claude|linux|remote||https://claude.ai/install.sh|script|user|~/.local/bin/claude|claude --version|||claude-code,claude_code
 opencode|opencode|linux|remote||https://opencode.ai/v2/install|script|user|~/.opencode/bin/opencode|opencode --version|||
 agy|agy|linux|remote||https://antigravity.google/cli/install.sh|script|user|~/.local/bin/agy|agy --version|||
-zenf|zenf|linux|manual||||||zenf --version||See https://github.com/venhdev/zenforge for installation|zenforge
 docker|docker|linux|recipe|docker-engine|||system||docker --version|||docker-ce
 claude|claude|windows|remote||https://claude.ai/install.ps1|script|user|%USERPROFILE%\.local\bin\claude.exe|claude --version|||claude-code,claude_code
 codex|codex|windows|remote||https://chatgpt.com/codex/install.ps1|script|user|%USERPROFILE%\.local\bin\codex.exe|codex --version|||

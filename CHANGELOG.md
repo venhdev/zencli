@@ -4,7 +4,65 @@ All notable changes to ZenCLI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] - 2026-12-21
+## [0.3.3] - 2026-12-26
+
+### Changed
+
+- Upgraded `zen tui` (`internal/tui/tui.go`) to a responsive master-detail layout (`width >= 90` cols via `lipgloss.JoinHorizontal`, single-pane fallback below `90` cols) with focus-ring borders, live Detail pane (showing `probe.Error` and `manual` instructions), `Enter`/`→`/`l` lock and `Esc`/`←`/`h` unlock, state-aware action disabling (`Install`, `Update`, `Remove`), and removal of the redundant TUI `Check` action (CLI `zencli check` unchanged).
+- `zen sync` now runs `zencli update self` (non-fatal) when the binary is installed, printing a setup hint when missing or predating `v0.3.0` (`core/00-platform-lib.sh`).
+
+### Fixed
+
+- Single-pane `zen tui` list now respects terminal width without border overflow, truncates long status messages and winget package IDs, returns from `Confirm` back to `Scope` when entered via scope selection, and unlocks `manual` tools when resizing from narrow to wide.
+
+## [0.3.2] - 2026-12-25
+
+### Changed
+
+- `zenforge` MCP preset in `modules/mcp/mcp-manager.py` is now strictly remote Streamable HTTP (`https://zenforge-mcp.memozen.app/mcp`).
+- GitHub Actions workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) bumped to `actions/checkout@v7` and `actions/setup-go@v7` for native Node.js 24 support.
+
+### Removed
+
+- Legacy `zenf` manual entry from `scripts/tools.catalog`.
+- Legacy local `zenf` stdio handling (`resolve_binary()`, `setup` subcommand, `--local`, `--binary`, `--workspace` flags, and dead `workspace` parameter in `setup_client()`).
+
+### Fixed
+
+- `setup_client()` now raises an explicit `ValueError` when neither `url` nor `command` is provided instead of calling removed `resolve_binary()`.
+
+## [0.3.1] - 2026-12-25
+
+### Changed
+
+- Polished `zen tui` layout (`internal/tui/tui.go`) with rounded bordered panels, dynamic sizing from `tea.WindowSizeMsg`, header summary counts, semantic colored status badges, active row highlighting, auto column widths with `TARGET` truncation, distinct `confirm`/`remove` cards, and `r` key to refresh local probes.
+
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- `zen update self [--check]` (`internal/kernel/selfupdate.go`) with GitHub Releases latest lookup, fail-closed SHA-256 verification, and atomic executable replacement (runs before `catalog.Load()` so older binaries can still upgrade).
+
+### Changed
+
+- `.github/workflows/ci.yml` no longer runs `make cross` on every push to `main`; cross-compilation runs only in `.github/workflows/release.yml` on `v*` tags.
+
+## [0.2.0] - 2026-12-24
+
+### Added
+
+- `method=recipe` catalog method and Go-native recipe registry (`internal/kernel/recipe.go`) with sequential `[i/N]` step progress, duration reporting, platform metadata checks, and reusable Debian/Ubuntu helpers.
+- `docker-engine` recipe (`internal/kernel/recipe_docker.go`) for official Docker APT repo, Engine/CLI/Buildx/Compose plugins, `docker` group membership (`SUDO_USER`-aware), default `/etc/docker/daemon.json` log rotation (non-overwriting), and `systemd` enablement.
+- Optional `StreamingExecutor` (live stdout/stderr output) and `InteractiveExecutor` (single upfront `sudo -v` prompt when not root; omits `sudo` when `IsAdmin`).
+- Tee'd recipe log persistence under `${XDG_STATE_HOME:-~/.local/state}/zencli/logs/` (Windows: `%LOCALAPPDATA%\zencli\logs\`), retaining the 20 newest logs with unique nanosecond filenames.
+
+### Fixed
+
+- Recipe APT conflict removal checks installed packages via `dpkg-query` and propagates real errors instead of swallowing failures.
+- `writeSystemFileIfMissing` fails explicitly on non-`os.ErrNotExist` stat errors to avoid overwriting protected files.
+- Hardened installers and release automation (`d569418`).
+
+## [0.1.0] - 2026-12-23
 
 ### Added
 

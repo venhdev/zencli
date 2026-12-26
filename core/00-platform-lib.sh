@@ -1359,6 +1359,24 @@ _zen_cmd_sync() {
   fi
 
   echo "  ✔ Refreshed session ($alias_count aliases, $mod_count modules)"
+
+  # 7. Keep installed zencli binary in sync with latest release (non-fatal)
+  local zencli_bin="${ZENCLI_BIN:-$HOME/.local/bin/zencli}"
+  if [[ ! -x "$zencli_bin" ]] && ! command -v "$zencli_bin" >/dev/null 2>&1; then
+    echo "  ℹ zencli binary not installed; skipping self-update (run 'zen setup tools' to install)"
+  else
+    local su_out su_line su_status=0
+    su_out="$("$zencli_bin" update self 2>&1)" || su_status=$?
+    su_line="$(printf '%s\n' "$su_out" | tail -n 1)"
+    if (( su_status == 0 )); then
+      echo "  ✔ ${su_line:-zencli is up to date}"
+    elif [[ "$su_out" == *'unknown tool target "self"'* ]]; then
+      echo "  ℹ Binary predates 'update self'; run 'zen setup tools' once to upgrade."
+    else
+      echo "  ⚠ Self-update skipped: ${su_line:-exit status $su_status}" >&2
+    fi
+  fi
+
   printf "✔ Done in %s\n" "$(_zen_timer_elapsed "$t0")"
 }
 

@@ -4,6 +4,12 @@ All notable changes to ZenCLI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Aligned Windows `codex` target path in `scripts/tools.catalog` with OpenAI's official `install.ps1` default (`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`).
+
 ## [0.3.3] - 2026-12-26
 
 ### Changed

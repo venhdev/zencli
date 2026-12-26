@@ -50,6 +50,9 @@ func TestLoadRepositoryCatalog(t *testing.T) {
 	if docker, ok := c.Match("linux", "docker"); !ok || docker.Method != "recipe" || docker.Pkg != "docker-engine" || docker.Scope != "system" {
 		t.Fatalf("expected linux docker recipe entry, got %#v %v", docker, ok)
 	}
+	if codexWin, ok := c.Match("windows", "codex"); !ok || codexWin.Target != `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` {
+		t.Fatalf("expected windows codex target in LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin, got %#v %v", codexWin, ok)
+	}
 }
 
 func TestParseInvalidCatalogs(t *testing.T) {

@@ -1,4 +1,4 @@
-// Package tui implements the responsive single-tool Bubble Tea interface.
+// Package tui implements the adaptive lazygit-style single-tool Bubble Tea interface.
 package tui
 
 import (
@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -17,7 +18,20 @@ import (
 	"github.com/venhdev/zencli/internal/manifest"
 )
 
-const masterDetailMinWidth = 90
+const (
+	compactSplitMinWidth = 62
+	fullSplitMinWidth    = 96
+	maxSplitTotalWidth   = 106
+	defaultViewportWidth = 100
+)
+
+type layoutTier int
+
+const (
+	tierSingle layoutTier = iota
+	tierCompactSplit
+	tierFullSplit
+)
 
 // Options configures the TUI runner.
 type Options struct {
@@ -68,42 +82,43 @@ const (
 )
 
 type model struct {
-	opts       Options
-	manager    *kernel.Manager
-	platform   string
-	arch       string
-	width      int
-	height     int
-	rows       []row
-	cursor     int
-	screen     screen
-	actionCur  int
-	action     action
-	scopeCur   int
-	scope      string
-	fromScope  bool
-	statusKind statusKind
-	statusMsg  string
-	execFn     func([]string) tea.Cmd
+	opts         Options
+	manager      *kernel.Manager
+	platform     string
+	arch         string
+	width        int
+	height       int
+	rows         []row
+	cursor       int
+	scrollOffset int
+	screen       screen
+	actionCur    int
+	action       action
+	scopeCur     int
+	scope        string
+	fromScope    bool
+	statusKind   statusKind
+	statusMsg    string
+	execFn       func([]string) tea.Cmd
 }
 
 var (
-	titleStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	dimStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	hdrStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("7"))
-	okStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	warnStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	errStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	infoStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
-	recipeTag     = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
-	cursorMark    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6")).Render("▸")
-	lockedMark    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3")).Render("•")
-	activeRow     = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("236"))
-	labelStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("8")).Width(8)
-	panelStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
-	focusBorder   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6")).Padding(0, 1)
-	confirmBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6")).Padding(0, 1)
-	dangerBorder  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("1")).Padding(0, 1)
+	titleStyle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	inactiveHdrStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("7"))
+	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	hdrStyle         = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("7"))
+	okStyle          = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	errStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	infoStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	recipeTag        = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
+	cursorMark       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6")).Render("▸")
+	lockedMark       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3")).Render("•")
+	activeRow        = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("236"))
+	labelStyle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("8")).Width(8)
+	dimBorderChr     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	focusBorderChr   = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	dangerBorderChr  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
 
 func isTerminal(f *os.File) bool {
@@ -186,18 +201,30 @@ func (m *model) refresh() {
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
-	if len(m.rows) > 0 {
-		item := m.rows[m.cursor]
-		if idx := firstEnabledAction(item.tool, item.probe); idx >= 0 {
-			m.actionCur = idx
-		} else {
-			m.actionCur = 0
-		}
+	m.syncActionCursorForCurrent()
+	m.syncScrollOffset()
+}
+
+func (m *model) effectiveWidth() int {
+	if m.width <= 0 {
+		return defaultViewportWidth
 	}
+	return m.width
+}
+
+func (m *model) tier() layoutTier {
+	w := m.effectiveWidth()
+	if w >= fullSplitMinWidth {
+		return tierFullSplit
+	}
+	if w >= compactSplitMinWidth {
+		return tierCompactSplit
+	}
+	return tierSingle
 }
 
 func (m *model) isMasterDetail() bool {
-	return m.width >= masterDetailMinWidth
+	return m.tier() != tierSingle
 }
 
 func (m *model) currentToolName() string {
@@ -261,6 +288,63 @@ func (m *model) syncActionCursorForCurrent() {
 	}
 }
 
+func (m *model) currentListCapacity() int {
+	n := len(m.rows)
+	if n == 0 || m.height <= 0 {
+		return n
+	}
+	headerLines := 0
+	switch m.tier() {
+	case tierFullSplit:
+		headerLines = 2
+	case tierSingle:
+		innerW := m.effectiveWidth() - 4
+		if innerW >= 24 {
+			headerLines = 2
+		}
+	}
+	innerH := m.computeInnerHeight(headerLines + n)
+	if innerH < 5 {
+		headerLines = 0
+	}
+	capRows := innerH - headerLines
+	if capRows < 1 {
+		capRows = 1
+	}
+	return capRows
+}
+
+func (m *model) syncScrollOffset() {
+	start, _, _ := m.visibleWindow(m.currentListCapacity())
+	m.scrollOffset = start
+}
+
+func (m *model) listPageSize() int {
+	if capRows := m.currentListCapacity(); capRows > 0 && m.height > 0 {
+		return capRows
+	}
+	return 8
+}
+
+func (m *model) moveListCursor(next int) {
+	if len(m.rows) == 0 {
+		m.cursor = 0
+		m.scrollOffset = 0
+		return
+	}
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(m.rows) {
+		next = len(m.rows) - 1
+	}
+	if next != m.cursor {
+		m.cursor = next
+		m.syncActionCursorForCurrent()
+	}
+	m.syncScrollOffset()
+}
+
 func (m *model) Init() tea.Cmd {
 	return nil
 }
@@ -270,11 +354,17 @@ func (m *model) setStatus(kind statusKind, msg string) {
 	m.statusMsg = msg
 }
 
+func (m *model) hasStatus() bool {
+	return m.statusKind != statusNone && m.statusMsg != ""
+}
+
 func (m *model) renderStatus(maxW int) string {
-	if m.statusKind == statusNone || m.statusMsg == "" {
+	if !m.hasStatus() {
 		return ""
 	}
-	msg := truncate(m.statusMsg, maxW)
+	clean := strings.ReplaceAll(strings.ReplaceAll(m.statusMsg, "\r\n", "\n"), "\t", " ")
+	clean = strings.Join(strings.Split(clean, "\n"), " ")
+	msg := truncate(clean, maxW)
 	switch m.statusKind {
 	case statusOK:
 		return okStyle.Render(msg)
@@ -292,6 +382,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.syncScrollOffset()
 		if m.isMasterDetail() && m.screen == screenActions && len(m.rows) > 0 {
 			item := m.rows[m.cursor]
 			if firstEnabledAction(item.tool, item.probe) < 0 {
@@ -315,6 +406,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *model) lockCurrentItem() {
+	if len(m.rows) == 0 {
+		return
+	}
+	item := m.rows[m.cursor]
+	idx := firstEnabledAction(item.tool, item.probe)
+	if idx < 0 {
+		if m.isMasterDetail() {
+			m.setStatus(statusInfo, fmt.Sprintf("◆ %s requires manual installation (see details)", item.tool.Cmd))
+			m.syncScrollOffset()
+			return
+		}
+		m.actionCur = 0
+		m.screen = screenActions
+		return
+	}
+	m.actionCur = idx
+	m.screen = screenActions
+}
+
 func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m, tea.Quit
@@ -323,35 +434,22 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 	case screenList:
 		switch key {
 		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-				m.syncActionCursorForCurrent()
-			}
+			m.moveListCursor(m.cursor - 1)
 		case "down", "j":
-			if m.cursor < len(m.rows)-1 {
-				m.cursor++
-				m.syncActionCursorForCurrent()
-			}
-		case "enter", "right", "l":
-			if len(m.rows) == 0 {
-				return m, nil
-			}
-			item := m.rows[m.cursor]
-			idx := firstEnabledAction(item.tool, item.probe)
-			if idx < 0 {
-				if m.isMasterDetail() {
-					m.setStatus(statusInfo, fmt.Sprintf("◆ %s requires manual installation (see details)", item.tool.Cmd))
-					return m, nil
-				}
-				m.actionCur = 0
-				m.screen = screenActions
-				return m, nil
-			}
-			m.actionCur = idx
-			m.screen = screenActions
+			m.moveListCursor(m.cursor + 1)
+		case "home", "g":
+			m.moveListCursor(0)
+		case "end", "G":
+			m.moveListCursor(len(m.rows) - 1)
+		case "pgup":
+			m.moveListCursor(m.cursor - m.listPageSize())
+		case "pgdown":
+			m.moveListCursor(m.cursor + m.listPageSize())
+		case "enter", "right", "l", "tab", "2":
+			m.lockCurrentItem()
 		case "r":
-			m.refresh()
 			m.setStatus(statusInfo, "↻ Refreshed local probes")
+			m.refresh()
 		case "q", "esc":
 			return m, tea.Quit
 		}
@@ -373,7 +471,7 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 			}
 			m.action = chosen
 			m.chooseAction()
-		case "esc", "left", "h":
+		case "esc", "left", "h", "tab", "1":
 			m.screen = screenList
 			m.fromScope = false
 		}
@@ -489,6 +587,21 @@ func stateStyled(state string) string {
 	}
 }
 
+func stateIconStyled(state string) string {
+	switch state {
+	case "installed":
+		return okStyle.Render("●")
+	case "missing":
+		return warnStyle.Render("○")
+	case "manual":
+		return infoStyle.Render("◆")
+	case "error":
+		return errStyle.Render("✗")
+	default:
+		return "?"
+	}
+}
+
 func padRight(s string, width int) string {
 	if pad := width - lipgloss.Width(s); pad > 0 {
 		return s + strings.Repeat(" ", pad)
@@ -496,37 +609,177 @@ func padRight(s string, width int) string {
 	return s
 }
 
-func truncate(s string, max int) string {
-	if max <= 0 {
+func truncate(s string, maxCols int) string {
+	if maxCols <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= max {
+	if lipgloss.Width(s) <= maxCols {
 		return s
 	}
-	if max <= 3 {
-		return string(r[:max])
+	if maxCols <= 3 {
+		var b strings.Builder
+		w := 0
+		for _, r := range s {
+			rw := lipgloss.Width(string(r))
+			if w+rw > maxCols {
+				break
+			}
+			b.WriteRune(r)
+			w += rw
+		}
+		return b.String()
 	}
-	return string(r[:max-3]) + "..."
+	limit := maxCols - 3
+	var b strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if w+rw > limit {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	b.WriteString("...")
+	return b.String()
 }
 
-func (m *model) innerWidth() int {
-	w := m.width
-	if w <= 0 {
-		w = 88
+func isURLOrPathBreak(r rune) bool {
+	switch r {
+	case '/', '\\', '-', '_', '.', '?', '&', '=':
+		return true
+	default:
+		return false
 	}
-	w -= 6
-	if w < 44 {
-		w = 44
-	}
-	if w > 110 {
-		w = 110
-	}
-	return w
 }
 
-func (m *model) summaryLine() string {
-	installed, missing, manual, errored := 0, 0, 0, 0
+// wrapText wraps plain text into lines of at most width display columns,
+// breaking cleanly on spaces or URL/path separators, capped to maxLines.
+func wrapText(s string, width, maxLines int) []string {
+	if width <= 0 {
+		return []string{""}
+	}
+	clean := strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\t", " ")
+	clean = strings.Join(strings.Split(clean, "\n"), " ")
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		return []string{""}
+	}
+
+	runes := []rune(clean)
+	var lines []string
+	for len(runes) > 0 {
+		for len(runes) > 0 && runes[0] == ' ' {
+			runes = runes[1:]
+		}
+		if len(runes) == 0 {
+			break
+		}
+		if maxLines > 0 && len(lines) == maxLines-1 {
+			lines = append(lines, truncate(string(runes), width))
+			break
+		}
+		if lipgloss.Width(string(runes)) <= width {
+			lines = append(lines, string(runes))
+			break
+		}
+
+		col := 0
+		fitIdx := 0
+		lastSpace := -1
+		lastSep := -1
+		for i, r := range runes {
+			rw := lipgloss.Width(string(r))
+			if col+rw > width {
+				break
+			}
+			col += rw
+			fitIdx = i + 1
+			if unicode.IsSpace(r) {
+				lastSpace = i
+			} else if isURLOrPathBreak(r) && col >= width/3 {
+				lastSep = i + 1
+			}
+		}
+		if fitIdx == 0 {
+			fitIdx = 1
+		}
+
+		switch {
+		case lastSpace > 0:
+			lines = append(lines, strings.TrimRight(string(runes[:lastSpace]), " "))
+			runes = runes[lastSpace+1:]
+		case lastSep > 0 && lastSep < len(runes):
+			lines = append(lines, string(runes[:lastSep]))
+			runes = runes[lastSep:]
+		default:
+			lines = append(lines, string(runes[:fitIdx]))
+			runes = runes[fitIdx:]
+		}
+	}
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
+// renderBox draws a rounded box of exact outer width (innerW + 4) and exact
+// outer height (innerH + 2) with an optional border-embedded title and
+// bottom-right badge (lazygit style).
+func renderBox(title, badge string, body []string, innerW, innerH int, borderSt, titleSt lipgloss.Style) string {
+	if innerW < 4 {
+		innerW = 4
+	}
+	if innerH < 1 {
+		innerH = 1
+	}
+
+	var top string
+	if title == "" || innerW < 6 {
+		top = borderSt.Render("╭" + strings.Repeat("─", innerW+2) + "╮")
+	} else {
+		tPlain := truncate(title, innerW-2)
+		tStyled := titleSt.Render(tPlain)
+		tw := lipgloss.Width(tStyled)
+		fill := innerW - tw - 1
+		if fill < 1 {
+			fill = 1
+		}
+		top = borderSt.Render("╭─ ") + tStyled + borderSt.Render(" "+strings.Repeat("─", fill)+"╮")
+	}
+
+	var bot string
+	if badge == "" || innerW < 6 {
+		bot = borderSt.Render("╰" + strings.Repeat("─", innerW+2) + "╯")
+	} else {
+		bPlain := truncate(badge, innerW-2)
+		bStyled := dimStyle.Render(bPlain)
+		bw := lipgloss.Width(bStyled)
+		fill := innerW - bw - 1
+		if fill < 1 {
+			fill = 1
+		}
+		bot = borderSt.Render("╰"+strings.Repeat("─", fill)+" ") + bStyled + borderSt.Render(" ─╯")
+	}
+
+	side := borderSt.Render("│")
+	blank := strings.Repeat(" ", innerW)
+	out := make([]string, 0, innerH+2)
+	out = append(out, top)
+	for i := 0; i < innerH; i++ {
+		var cell string
+		if i < len(body) {
+			cell = padRight(body[i], innerW)
+		} else {
+			cell = blank
+		}
+		out = append(out, side+" "+cell+" "+side)
+	}
+	out = append(out, bot)
+	return strings.Join(out, "\n")
+}
+
+func (m *model) counts() (installed, missing, manual, errored int) {
 	for _, item := range m.rows {
 		switch stateLabel(item.probe) {
 		case "installed":
@@ -539,142 +792,481 @@ func (m *model) summaryLine() string {
 			errored++
 		}
 	}
+	return
+}
+
+func (m *model) renderTopBar(totalW int) string {
+	installed, missing, manual, errored := m.counts()
 	envLabel := m.platform
 	if m.arch != "" {
 		envLabel = m.platform + "/" + m.arch
 	}
-	parts := []string{envLabel}
-	if installed > 0 {
-		parts = append(parts, okStyle.Render(fmt.Sprintf("%d installed", installed)))
+	sep := dimStyle.Render(" · ")
+
+	buildSummary := func(verbose, withEnv bool) string {
+		var parts []string
+		if withEnv {
+			parts = append(parts, dimStyle.Render(envLabel))
+		}
+		if verbose {
+			if installed > 0 {
+				parts = append(parts, okStyle.Render(fmt.Sprintf("● %d installed", installed)))
+			}
+			if missing > 0 {
+				parts = append(parts, warnStyle.Render(fmt.Sprintf("○ %d missing", missing)))
+			}
+			if manual > 0 {
+				parts = append(parts, infoStyle.Render(fmt.Sprintf("◆ %d manual", manual)))
+			}
+			if errored > 0 {
+				parts = append(parts, errStyle.Render(fmt.Sprintf("✗ %d error", errored)))
+			}
+			return strings.Join(parts, sep)
+		}
+		if withEnv {
+			if installed > 0 {
+				parts = append(parts, okStyle.Render(fmt.Sprintf("● %d", installed)))
+			}
+			if missing > 0 {
+				parts = append(parts, warnStyle.Render(fmt.Sprintf("○ %d", missing)))
+			}
+			if manual > 0 {
+				parts = append(parts, infoStyle.Render(fmt.Sprintf("◆ %d", manual)))
+			}
+			if errored > 0 {
+				parts = append(parts, errStyle.Render(fmt.Sprintf("✗ %d", errored)))
+			}
+			return strings.Join(parts, sep)
+		}
+		var compact []string
+		if installed > 0 {
+			compact = append(compact, okStyle.Render(fmt.Sprintf("●%d", installed)))
+		}
+		if missing > 0 {
+			compact = append(compact, warnStyle.Render(fmt.Sprintf("○%d", missing)))
+		}
+		if manual > 0 {
+			compact = append(compact, infoStyle.Render(fmt.Sprintf("◆%d", manual)))
+		}
+		if errored > 0 {
+			compact = append(compact, errStyle.Render(fmt.Sprintf("✗%d", errored)))
+		}
+		return strings.Join(compact, " ")
 	}
-	if missing > 0 {
-		parts = append(parts, warnStyle.Render(fmt.Sprintf("%d missing", missing)))
+
+	candidates := []struct {
+		title   string
+		summary string
+	}{
+		{"ZenCLI Developer Tools", buildSummary(true, true)},
+		{"ZenCLI Tools", buildSummary(false, true)},
+		{"ZenCLI", buildSummary(false, false)},
 	}
-	if manual > 0 {
-		parts = append(parts, infoStyle.Render(fmt.Sprintf("%d manual", manual)))
+	for _, c := range candidates {
+		t := titleStyle.Render(c.title)
+		gap := totalW - lipgloss.Width(t) - lipgloss.Width(c.summary)
+		if gap >= 2 {
+			return t + strings.Repeat(" ", gap) + c.summary
+		}
 	}
-	if errored > 0 {
-		parts = append(parts, errStyle.Render(fmt.Sprintf("%d error", errored)))
+	return titleStyle.Render(truncate("ZenCLI Tools", totalW))
+}
+
+func (m *model) adaptiveFooter(totalW int, full, medium, compact string) string {
+	for _, cand := range []string{full, medium, compact} {
+		if lipgloss.Width(cand)+1 <= totalW {
+			return dimStyle.Render(" " + cand)
+		}
 	}
-	return strings.Join(parts, dimStyle.Render(" · "))
+	return dimStyle.Render(truncate(compact, totalW))
+}
+
+// visibleWindow computes the [start, end) slice of m.rows keeping m.cursor visible.
+func (m *model) visibleWindow(capacity int) (start, end int, badge string) {
+	n := len(m.rows)
+	if n == 0 {
+		return 0, 0, ""
+	}
+	if capacity <= 0 || capacity >= n {
+		return 0, n, fmt.Sprintf("%d/%d", m.cursor+1, n)
+	}
+	start = m.scrollOffset
+	if m.cursor < start {
+		start = m.cursor
+	}
+	if m.cursor >= start+capacity {
+		start = m.cursor - capacity + 1
+	}
+	if start > n-capacity {
+		start = n - capacity
+	}
+	if start < 0 {
+		start = 0
+	}
+	end = start + capacity
+	base := fmt.Sprintf("%d/%d", m.cursor+1, n)
+	switch {
+	case start > 0 && end < n:
+		badge = "▲ " + base + " ▼"
+	case start > 0:
+		badge = "▲ " + base
+	case end < n:
+		badge = base + " ▼"
+	default:
+		badge = base
+	}
+	return start, end, badge
 }
 
 func (m *model) View() string {
 	if m.isMasterDetail() {
-		return m.viewMasterDetail()
+		return m.viewSplit()
 	}
 	return m.viewSinglePane()
 }
 
-func (m *model) viewMasterDetail() string {
-	totalW := m.width - 2
-	if totalW < 88 {
-		totalW = 88
-	}
-	leftInner := totalW * 42 / 100
-	if leftInner < 34 {
-		leftInner = 34
-	}
-	if leftInner > 48 {
-		leftInner = 48
-	}
-	rightInner := totalW - (leftInner + 4) - 4
-	if rightInner < 36 {
-		rightInner = 36
+func (m *model) measureSplitWidths(tier layoutTier, budgetW int) (leftInner, rightInner int) {
+	const stateFullW = 11
+	if tier == tierFullSplit {
+		cmdW, verW := lipgloss.Width("COMMAND"), lipgloss.Width("VER")
+		for _, item := range m.rows {
+			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
+				cmdW = w
+			}
+			v := item.probe.Version
+			if v == "" {
+				v = "-"
+			}
+			if w := lipgloss.Width(v); w > verW {
+				verW = w
+			}
+		}
+		if cmdW > 14 {
+			cmdW = 14
+		}
+		if verW > 10 {
+			verW = 10
+		}
+		// 2(prefix) + cmdW + 2 + 11(state) + 2 + verW
+		leftInner = 17 + cmdW + verW
+		if leftInner < 28 {
+			leftInner = 28
+		}
+		if leftInner > 40 {
+			leftInner = 40
+		}
+	} else {
+		cmdW, verW := 6, 3
+		for _, item := range m.rows {
+			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
+				cmdW = w
+			}
+			v := item.probe.Version
+			if v == "" {
+				v = "-"
+			}
+			if w := lipgloss.Width(v); w > verW {
+				verW = w
+			}
+		}
+		if cmdW > 12 {
+			cmdW = 12
+		}
+		if verW > 9 {
+			verW = 9
+		}
+		// 2(prefix) + 1(icon) + 1(sp) + cmdW + 2 + verW
+		leftInner = 6 + cmdW + verW
+		if leftInner < 18 {
+			leftInner = 18
+		}
+		maxLeft := budgetW - 4 - 36
+		if maxLeft < 18 {
+			maxLeft = 18
+		}
+		if leftInner > maxLeft {
+			leftInner = maxLeft
+		}
 	}
 
-	leftDiv := dimStyle.Render(strings.Repeat("─", leftInner))
-	rightDiv := dimStyle.Render(strings.Repeat("─", rightInner))
-
-	leftTitle := titleStyle.Render("Tools")
-	leftBody := m.renderCompactList(leftInner)
-	leftBoxStyle := panelStyle.Width(leftInner + 2)
-	if m.screen == screenList {
-		leftBoxStyle = focusBorder.Width(leftInner + 2)
+	maxRight := budgetW - (leftInner + 4) - 4
+	if maxRight < 30 {
+		maxRight = 30
 	}
-	leftPane := leftBoxStyle.Render(leftTitle + "\n" + leftDiv + "\n" + strings.TrimRight(leftBody, "\n"))
 
-	var rightContent strings.Builder
-	rightBoxStyle := panelStyle.Width(rightInner + 2)
-	var footer string
+	// Measure natural detail demand across all rows so right pane fits content
+	// cleanly without jittering horizontally as the cursor moves.
+	idealRight := 38
+	for _, item := range m.rows {
+		for _, cand := range []int{
+			9 + lipgloss.Width(item.tool.SourceDescription()),
+			9 + lipgloss.Width(item.tool.Target),
+			9 + lipgloss.Width(item.probe.Path),
+			9 + lipgloss.Width(item.tool.Instructions),
+			9 + lipgloss.Width(item.probe.Error),
+		} {
+			if cand > 58 {
+				cand = 58 // Long URLs/messages wrap cleanly beyond 58 cols.
+			}
+			if cand > idealRight {
+				idealRight = cand
+			}
+		}
+	}
+	rightInner = idealRight
+	if rightInner > maxRight {
+		rightInner = maxRight
+	}
+	if tier == tierCompactSplit && maxRight > rightInner && maxRight <= 52 {
+		// In compact split (62..95), use available room up to 52 cols to minimize wrapping.
+		rightInner = maxRight
+	}
+	_ = stateFullW
+	return leftInner, rightInner
+}
+
+func (m *model) computeInnerHeight(naturalH int) int {
+	if m.height <= 0 {
+		return naturalH
+	}
+	overhead := 4 // topBar(1) + topBorder(1) + bottomBorder(1) + footer(1)
+	if m.hasStatus() {
+		overhead++
+	}
+	avail := m.height - overhead
+	if avail < 5 {
+		avail = 5
+	}
+	if naturalH > avail {
+		return avail
+	}
+	return naturalH
+}
+
+func (m *model) viewSplit() string {
+	tier := m.tier()
+	availW := m.effectiveWidth()
+	budgetW := availW
+	if budgetW > maxSplitTotalWidth {
+		budgetW = maxSplitTotalWidth
+	}
+	leftInner, rightInner := m.measureSplitWidths(tier, budgetW)
+
+	leftHeaderLines := 0
+	if tier == tierFullSplit && len(m.rows) > 0 {
+		leftHeaderLines = 2
+	}
+	naturalLeftH := leftHeaderLines + maxInt(1, len(m.rows))
+
+	var detailLines, bottomLines, cardLines []string
+	usePinnedSplit := true
 	if len(m.rows) == 0 {
-		rightContent.WriteString(titleStyle.Render("Detail") + "\n" + rightDiv + "\n")
-		rightContent.WriteString("No tools in catalog for " + m.platform + ".\n")
-		footer = "r Refresh · q/Esc Quit"
+		cardLines = []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", rightInner))}
+		usePinnedSplit = false
 	} else {
 		item := m.rows[m.cursor]
-		headerLabel := "Detail: " + item.tool.Cmd
-		if m.screen != screenList {
-			headerLabel = "Locked: " + item.tool.Cmd
-		}
-		rightContent.WriteString(titleStyle.Render(truncate(headerLabel, rightInner)) + "\n" + rightDiv + "\n")
-		m.renderToolDetails(&rightContent, item, rightInner)
-		rightContent.WriteString("\n" + rightDiv + "\n")
-
 		switch m.screen {
 		case screenList:
-			m.renderActionMenu(&rightContent, item, false, rightInner)
-			footer = "↑/k ↓/j Move · Enter/→ Lock · r Refresh · q Quit"
+			detailLines = m.buildDetailLines(item, rightInner)
+			bottomLines = m.buildActionMenuLines(item, false, rightInner)
 		case screenActions:
-			rightBoxStyle = focusBorder.Width(rightInner + 2)
-			m.renderActionMenu(&rightContent, item, true, rightInner)
-			footer = "↑/k ↓/j Action · Enter Select · Esc/← Unlock"
+			detailLines = m.buildDetailLines(item, rightInner)
+			bottomLines = m.buildActionMenuLines(item, true, rightInner)
 		case screenScope:
-			rightBoxStyle = focusBorder.Width(rightInner + 2)
-			m.renderScopePicker(&rightContent, rightInner)
-			footer = "↑/↓ Scope · Enter Confirm · Esc/← Back"
+			cardLines = m.buildScopePickerLines(rightInner)
+			usePinnedSplit = false
 		case screenConfirm:
-			if m.action == actionRemove {
-				rightBoxStyle = dangerBorder.Width(rightInner + 2)
-			} else {
-				rightBoxStyle = confirmBorder.Width(rightInner + 2)
-			}
-			m.renderConfirmBody(&rightContent, rightInner)
-			footer = "Enter Execute · Esc/← Back"
+			cardLines = m.buildConfirmLines(rightInner)
+			usePinnedSplit = false
 		}
 	}
-	rightPane := rightBoxStyle.Render(strings.TrimRight(rightContent.String(), "\n"))
 
-	topBar := titleStyle.Render("ZenCLI Developer Tools")
-	summary := m.summaryLine()
-	if gap := totalW - lipgloss.Width(topBar) - lipgloss.Width(summary); gap >= 2 {
-		topBar += strings.Repeat(" ", gap) + summary
-	} else {
-		topBar += "  " + summary
+	naturalRightH := len(cardLines)
+	if usePinnedSplit {
+		naturalRightH = len(detailLines) + 1 + len(bottomLines)
+	}
+	innerH := m.computeInnerHeight(maxInt(naturalLeftH, naturalRightH))
+	if tier == tierFullSplit && innerH < 5 {
+		leftHeaderLines = 0
 	}
 
-	out := topBar + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
-	if status := m.renderStatus(totalW); status != "" {
-		out += "\n" + status
+	leftBody, badge := m.buildSplitListLines(tier, leftInner, innerH, leftHeaderLines)
+	leftBorder, leftTitleSt := dimBorderChr, inactiveHdrStyle
+	if m.screen == screenList {
+		leftBorder, leftTitleSt = focusBorderChr, titleStyle
 	}
-	out += "\n" + dimStyle.Render(" "+truncate(footer, totalW-1)) + "\n"
+	leftPane := renderBox("[1] Tools", badge, leftBody, leftInner, innerH, leftBorder, leftTitleSt)
+
+	rightBody := m.composeRightBody(usePinnedSplit, detailLines, bottomLines, cardLines, rightInner, innerH)
+	rightTitle, rightBorder, rightTitleSt, fullFtr, medFtr, shortFtr := m.rightPaneChrome()
+	rightPane := renderBox(rightTitle, "", rightBody, rightInner, innerH, rightBorder, rightTitleSt)
+
+	totalBoxW := (leftInner + 4) + (rightInner + 4)
+	lines := []string{
+		m.renderTopBar(totalBoxW),
+		lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane),
+	}
+	if status := m.renderStatus(totalBoxW); status != "" {
+		lines = append(lines, status)
+	}
+	lines = append(lines, m.adaptiveFooter(totalBoxW, fullFtr, medFtr, shortFtr))
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) rightPaneChrome() (title string, borderSt, titleSt lipgloss.Style, fullFtr, medFtr, shortFtr string) {
+	if len(m.rows) == 0 {
+		return "[2] Detail", dimBorderChr, inactiveHdrStyle,
+			"r Refresh · q/Esc Quit", "r Refresh · q Quit", "r · q"
+	}
+	cmd := m.rows[m.cursor].tool.Cmd
+	switch m.screen {
+	case screenList:
+		return "[2] Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
+			"↑/k ↓/j Move · Enter/→ Lock · Tab Pane · r Refresh · q Quit",
+			"↑↓ Move · Enter/→ Lock · r Refresh · q Quit",
+			"↑↓ · ⏎/→ Lock · r · q"
+	case screenActions:
+		return "[2] Locked: " + cmd, focusBorderChr, titleStyle,
+			"↑/k ↓/j Action · Enter Select · Esc/← Unlock · Tab Pane",
+			"↑↓ Action · Enter Select · Esc/← Unlock",
+			"↑↓ · ⏎ Select · Esc/←"
+	case screenScope:
+		return "[2] Scope: " + cmd, focusBorderChr, titleStyle,
+			"↑/↓ Scope · Enter Confirm · Esc/← Back",
+			"↑↓ Scope · Enter · Esc/← Back",
+			"↑↓ · ⏎ · Esc"
+	case screenConfirm:
+		border := focusBorderChr
+		tStyle := titleStyle
+		if m.action == actionRemove {
+			border = dangerBorderChr
+			tStyle = errStyle.Bold(true)
+		}
+		return "[2] Confirm: " + cmd, border, tStyle,
+			"Enter Execute · Esc/← Back",
+			"Enter Execute · Esc/← Back",
+			"⏎ Run · Esc"
+	default:
+		return "[2] Detail: " + cmd, dimBorderChr, inactiveHdrStyle, "", "", ""
+	}
+}
+
+func (m *model) composeRightBody(usePinned bool, detailLines, bottomLines, cardLines []string, innerW, innerH int) []string {
+	if !usePinned {
+		if len(cardLines) > innerH {
+			return cardLines[:innerH]
+		}
+		return cardLines
+	}
+	div := dimStyle.Render(strings.Repeat("─", innerW))
+	topBudget := innerH - 1 - len(bottomLines)
+	if topBudget < 1 {
+		if len(bottomLines) > innerH {
+			return bottomLines[:innerH]
+		}
+		return bottomLines
+	}
+	top := detailLines
+	if len(top) > topBudget {
+		clipped := make([]string, topBudget)
+		copy(clipped, top[:topBudget])
+		if topBudget >= 1 {
+			clipped[topBudget-1] = dimStyle.Render("...")
+		}
+		top = clipped
+	}
+	out := make([]string, 0, innerH)
+	out = append(out, top...)
+	for len(out) < topBudget {
+		out = append(out, "")
+	}
+	out = append(out, div)
+	out = append(out, bottomLines...)
 	return out
 }
 
-func (m *model) renderCompactList(innerW int) string {
+func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines int) ([]string, string) {
 	if len(m.rows) == 0 {
-		return "No tools in catalog for " + m.platform + ".\n"
+		return []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", innerW))}, ""
 	}
-	var b strings.Builder
-	cmdW, stateW := len("COMMAND"), 11
+	capacity := innerH - headerLines
+	if capacity < 1 {
+		capacity = 1
+	}
+	start, end, badge := m.visibleWindow(capacity)
+	locked := m.screen != screenList
+
+	var lines []string
+	if tier == tierFullSplit {
+		const stateW = 11
+		cmdW := lipgloss.Width("COMMAND")
+		for _, item := range m.rows {
+			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
+				cmdW = w
+			}
+		}
+		if cmdW > 14 {
+			cmdW = 14
+		}
+		verW := innerW - (2 + cmdW + 2 + stateW + 2)
+		if verW < 1 {
+			verW = 1
+		}
+		if headerLines == 2 {
+			hdr := fmt.Sprintf("  %s  %s  %s",
+				padRight("COMMAND", cmdW),
+				padRight("STATE", stateW),
+				truncate("VER", verW),
+			)
+			lines = append(lines, hdrStyle.Render(truncate(hdr, innerW)))
+			lines = append(lines, dimStyle.Render(strings.Repeat("─", innerW)))
+		}
+		for i := start; i < end; i++ {
+			item := m.rows[i]
+			prefix := "  "
+			if i == m.cursor {
+				if locked {
+					prefix = lockedMark + " "
+				} else {
+					prefix = cursorMark + " "
+				}
+			}
+			stateCell := padRight(stateStyled(stateLabel(item.probe)), stateW)
+			ver := item.probe.Version
+			if ver == "" {
+				ver = "-"
+			}
+			line := fmt.Sprintf("%s%s  %s  %s",
+				prefix,
+				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
+				stateCell,
+				dimStyle.Render(truncate(ver, verW)),
+			)
+			if i == m.cursor {
+				line = activeRow.Render(padRight(line, innerW))
+			}
+			lines = append(lines, line)
+		}
+		return lines, badge
+	}
+
+	// Compact split: icon-first rows (`▸ ● opencode  2.6.7`)
+	cmdW := 4
 	for _, item := range m.rows {
-		if n := len(item.tool.Cmd); n > cmdW {
-			cmdW = n
+		if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
+			cmdW = w
 		}
 	}
-	if cmdW > 14 {
-		cmdW = 14
+	if cmdW > 12 {
+		cmdW = 12
 	}
-	verW := innerW - (2 + cmdW + 2 + stateW + 2)
-	if verW < 5 {
-		verW = 5
+	// 2(prefix) + 1(icon) + 1(sp) + cmdW + 2(sp) + verW <= innerW
+	if maxCmd := innerW - 9; maxCmd >= 4 && cmdW > maxCmd {
+		cmdW = maxCmd
 	}
-	hdr := fmt.Sprintf("  %-*s  %-*s  %s", cmdW, "COMMAND", stateW, "STATE", "VER")
-	b.WriteString(hdrStyle.Render(truncate(hdr, innerW)) + "\n")
-	b.WriteString(dimStyle.Render(strings.Repeat("─", innerW)) + "\n")
-
-	locked := m.screen != screenList
-	for i, item := range m.rows {
+	verW := innerW - (6 + cmdW)
+	for i := start; i < end; i++ {
+		item := m.rows[i]
 		prefix := "  "
 		if i == m.cursor {
 			if locked {
@@ -683,71 +1275,121 @@ func (m *model) renderCompactList(innerW int) string {
 				prefix = cursorMark + " "
 			}
 		}
-		stateCell := stateStyled(stateLabel(item.probe))
-		if pad := stateW - lipgloss.Width(stateCell); pad > 0 {
-			stateCell += strings.Repeat(" ", pad)
-		}
+		icon := stateIconStyled(stateLabel(item.probe))
 		ver := item.probe.Version
 		if ver == "" {
 			ver = "-"
 		}
-		line := fmt.Sprintf("%s%-*s  %s  %s",
-			prefix,
-			cmdW, truncate(item.tool.Cmd, cmdW),
-			stateCell,
-			dimStyle.Render(truncate(ver, verW)),
-		)
+		var line string
+		if verW >= 1 {
+			line = fmt.Sprintf("%s%s %s  %s",
+				prefix,
+				icon,
+				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
+				dimStyle.Render(truncate(ver, verW)),
+			)
+		} else {
+			availCmd := innerW - 4
+			if availCmd < 1 {
+				availCmd = 1
+			}
+			line = fmt.Sprintf("%s%s %s", prefix, icon, truncate(item.tool.Cmd, availCmd))
+		}
 		if i == m.cursor {
 			line = activeRow.Render(padRight(line, innerW))
 		}
-		b.WriteString(line + "\n")
+		lines = append(lines, line)
 	}
-	return b.String()
+	return lines, badge
 }
 
-func (m *model) renderToolDetails(b *strings.Builder, item row, innerW int) {
+func appendWrappedField(lines *[]string, label, plainVal string, styleFn func(...string) string, innerW, maxLines int) {
+	const prefixCols = 9 // labelStyle.Width(8) + " "
+	valW := innerW - prefixCols
+	if valW < 6 {
+		valW = 6
+	}
+	wrapped := wrapText(plainVal, valW, maxLines)
+	indent := strings.Repeat(" ", prefixCols)
+	for i, seg := range wrapped {
+		rendered := seg
+		if styleFn != nil {
+			rendered = styleFn(seg)
+		}
+		if i == 0 {
+			*lines = append(*lines, labelStyle.Render(label)+" "+rendered)
+		} else {
+			*lines = append(*lines, indent+rendered)
+		}
+	}
+}
+
+func (m *model) buildDetailLines(item row, innerW int) []string {
 	tool := item.tool
 	probe := item.probe
+	state := stateLabel(probe)
+
+	valW := innerW - 9
+	if valW < 1 {
+		valW = 1
+	}
+	statusCell := stateStyled(state)
+	if lipgloss.Width(statusCell) > valW {
+		statusCell = stateIconStyled(state)
+	}
+	if probe.Version != "" && innerW >= 28 {
+		vMax := valW - lipgloss.Width(statusCell) - 3
+		if vMax >= 3 {
+			statusCell += dimStyle.Render(" · " + truncate(probe.Version, vMax))
+		}
+	}
+
 	scope := probe.Scope
 	if scope == "" {
 		scope = tool.Scope
 	}
-	if scope == "" {
-		scope = "-"
-	}
-	target := tool.Target
-	if target == "" {
-		target = "(PATH)"
-	}
-	methodStr := tool.Method
+	methodText := truncate(tool.Method, valW)
+	methodCell := methodText
 	if tool.Method == "recipe" {
-		methodStr = recipeTag.Render(tool.Method)
+		methodCell = recipeTag.Render(methodText)
 	}
-	valW := innerW - 10
-	if valW < 12 {
-		valW = 12
+	if scope != "" && innerW >= 24 {
+		sMax := valW - lipgloss.Width(methodCell) - 3
+		if sMax >= 3 {
+			methodCell += dimStyle.Render(" · " + truncate(scope, sMax))
+		}
 	}
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Status"), stateStyled(stateLabel(probe)))
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Method"), methodStr)
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Scope"), scope)
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Source"), truncate(tool.SourceDescription(), valW))
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Target"), truncate(target, valW))
+
+	var lines []string
+	lines = append(lines, labelStyle.Render("Status")+" "+statusCell)
+	lines = append(lines, labelStyle.Render("Method")+" "+methodCell)
+	appendWrappedField(&lines, "Source", tool.SourceDescription(), nil, innerW, 3)
+
 	if probe.Path != "" {
-		fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Path"), truncate(probe.Path, valW))
+		appendWrappedField(&lines, "Path", probe.Path, dimStyle.Render, innerW, 2)
+		if tool.Target != "" && tool.Target != probe.Path {
+			appendWrappedField(&lines, "Target", tool.Target, dimStyle.Render, innerW, 2)
+		}
+	} else {
+		target := tool.Target
+		if target == "" {
+			target = "(PATH)"
+		}
+		appendWrappedField(&lines, "Target", target, dimStyle.Render, innerW, 2)
 	}
-	if probe.Version != "" {
-		fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Version"), truncate(probe.Version, valW))
-	}
+
 	if probe.Error != "" {
-		fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Error"), errStyle.Render(truncate(probe.Error, valW)))
+		appendWrappedField(&lines, "Error", probe.Error, errStyle.Render, innerW, 3)
 	}
 	if tool.Method == "manual" && tool.Instructions != "" {
-		fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Notes"), infoStyle.Render(truncate(tool.Instructions, valW)))
+		appendWrappedField(&lines, "Notes", tool.Instructions, infoStyle.Render, innerW, 4)
 	}
+	return lines
 }
 
-func (m *model) renderActionMenu(b *strings.Builder, item row, focused bool, innerW int) {
-	b.WriteString(hdrStyle.Render("Actions") + "\n")
+func (m *model) buildActionMenuLines(item row, focused bool, innerW int) []string {
+	lines := make([]string, 0, len(actions)+1)
+	lines = append(lines, hdrStyle.Render("Actions"))
 	for i, a := range actions {
 		enabled, reason := actionEnabled(item.tool, item.probe, a)
 		name := strings.ToUpper(string(a[:1])) + string(a[1:])
@@ -755,34 +1397,46 @@ func (m *model) renderActionMenu(b *strings.Builder, item row, focused bool, inn
 		if focused && i == m.actionCur {
 			prefix = cursorMark + " "
 		}
+		availW := innerW - 2
+		if availW < 4 {
+			availW = 4
+		}
 		var label string
 		if !enabled {
-			label = dimStyle.Render(truncate(fmt.Sprintf("%s (%s)", name, reason), innerW-2))
+			full := fmt.Sprintf("%s (%s)", name, reason)
+			if lipgloss.Width(full) <= availW {
+				label = dimStyle.Render(full)
+			} else {
+				label = dimStyle.Render(truncate(name, availW))
+			}
 		} else if a == actionRemove {
 			if focused && i == m.actionCur {
-				label = errStyle.Bold(true).Render(name)
+				label = errStyle.Bold(true).Render(truncate(name, availW))
 			} else {
-				label = errStyle.Render(name)
+				label = errStyle.Render(truncate(name, availW))
 			}
 		} else if focused && i == m.actionCur {
-			label = lipgloss.NewStyle().Bold(true).Render(name)
+			label = lipgloss.NewStyle().Bold(true).Render(truncate(name, availW))
 		} else {
-			label = name
+			label = truncate(name, availW)
 		}
 		line := prefix + label
 		if focused && i == m.actionCur {
 			line = activeRow.Render(padRight(line, innerW))
 		}
-		b.WriteString(line + "\n")
+		lines = append(lines, line)
 	}
+	return lines
 }
 
-func (m *model) renderScopePicker(b *strings.Builder, innerW int) {
+func (m *model) buildScopePickerLines(innerW int) []string {
 	tool := m.rows[m.cursor].tool
-	hdr := truncate(fmt.Sprintf("Select winget scope for %s (%s)", tool.Cmd, tool.Pkg), innerW)
-	b.WriteString(titleStyle.Render(hdr) + "\n\n")
-	options := []string{"user", "system"}
-	for i, opt := range options {
+	var lines []string
+	for _, seg := range wrapText(fmt.Sprintf("Select winget scope for %s (%s)", tool.Cmd, tool.Pkg), innerW, 2) {
+		lines = append(lines, titleStyle.Render(seg))
+	}
+	lines = append(lines, "")
+	for i, opt := range []string{"user", "system"} {
 		prefix := "  "
 		label := opt
 		if i == m.scopeCur {
@@ -793,11 +1447,12 @@ func (m *model) renderScopePicker(b *strings.Builder, innerW int) {
 		if i == m.scopeCur {
 			line = activeRow.Render(padRight(line, innerW))
 		}
-		b.WriteString(line + "\n")
+		lines = append(lines, line)
 	}
+	return lines
 }
 
-func (m *model) renderConfirmBody(b *strings.Builder, innerW int) {
+func (m *model) buildConfirmLines(innerW int) []string {
 	item := m.rows[m.cursor]
 	tool := item.tool
 	target := tool.Target
@@ -808,185 +1463,222 @@ func (m *model) renderConfirmBody(b *strings.Builder, innerW int) {
 	if scope == "" {
 		scope = "-"
 	}
-	header := titleStyle.Render("Confirm " + strings.ToUpper(string(m.action)))
+	hdrText := truncate("Confirm "+strings.ToUpper(string(m.action)), innerW)
+	header := titleStyle.Render(hdrText)
 	if m.action == actionRemove {
-		header = errStyle.Bold(true).Render("Confirm " + strings.ToUpper(string(m.action)))
+		header = errStyle.Bold(true).Render(hdrText)
 	}
-	valW := innerW - 10
-	if valW < 12 {
-		valW = 12
-	}
-	b.WriteString(header + "\n\n")
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Tool"), tool.Cmd)
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Method"), tool.Method)
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Source"), truncate(tool.SourceDescription(), valW))
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Target"), truncate(target, valW))
-	fmt.Fprintf(b, "%s %s\n", labelStyle.Render("Scope"), scope)
+	var lines []string
+	lines = append(lines, header, "")
+	appendWrappedField(&lines, "Tool", tool.Cmd, nil, innerW, 1)
+	appendWrappedField(&lines, "Method", tool.Method, nil, innerW, 1)
+	appendWrappedField(&lines, "Source", tool.SourceDescription(), nil, innerW, 3)
+	appendWrappedField(&lines, "Target", target, dimStyle.Render, innerW, 2)
+	appendWrappedField(&lines, "Scope", scope, nil, innerW, 1)
 	if tool.Method == "recipe" && m.action == actionInstall {
-		b.WriteString("\n" + warnStyle.Render(truncate("Note: recipe steps stream live output and save logs.", innerW)) + "\n")
+		lines = append(lines, "")
+		for _, seg := range wrapText("Note: recipe steps stream live output and save logs.", innerW, 2) {
+			lines = append(lines, warnStyle.Render(seg))
+		}
 	}
+	return lines
 }
 
 func (m *model) viewSinglePane() string {
-	innerW := m.innerWidth()
-	title := titleStyle.Render("ZenCLI Developer Tools")
-	summary := m.summaryLine()
-	gap := innerW - lipgloss.Width(title) - lipgloss.Width(summary)
-	var header string
-	if gap >= 2 {
-		header = title + strings.Repeat(" ", gap) + summary
-	} else {
-		header = title + "\n" + summary
+	availW := m.effectiveWidth()
+	innerW := availW - 4
+	if innerW < 16 {
+		innerW = 16
 	}
-	divider := dimStyle.Render(strings.Repeat("─", innerW))
+	totalBoxW := innerW + 4
 
-	var body strings.Builder
-	var footer string
+	var body []string
+	var badge, boxTitle, fullFtr, medFtr, shortFtr string
+	borderSt, titleSt := focusBorderChr, titleStyle
+
 	switch m.screen {
 	case screenList:
-		footer = m.viewList(&body, innerW)
-	case screenActions:
-		footer = m.viewActions(&body, innerW)
-	case screenScope:
-		m.renderScopePicker(&body, innerW)
-		footer = "↑/↓ Choose · Enter Confirm · Esc/← Back"
-	case screenConfirm:
-		m.renderConfirmBody(&body, innerW)
-		footer = "Enter Execute · Esc/← Back"
-	}
-
-	sections := []string{header, divider, strings.TrimRight(body.String(), "\n")}
-	if status := m.renderStatus(innerW); status != "" {
-		sections = append(sections, divider, status)
-	}
-	sections = append(sections, divider, dimStyle.Render(truncate(footer, innerW)))
-
-	box := panelStyle.Width(innerW + 2)
-	if m.screen == screenConfirm {
-		if m.action == actionRemove {
-			box = dangerBorder.Width(innerW + 2)
-		} else {
-			box = confirmBorder.Width(innerW + 2)
+		boxTitle = "Tools"
+		naturalH := maxInt(1, len(m.rows))
+		if len(m.rows) > 0 && innerW >= 24 {
+			naturalH += 2
 		}
+		innerH := m.computeInnerHeight(naturalH)
+		body, badge = m.buildSingleListLines(innerW, innerH)
+		fullFtr = "↑/k ↓/j Move · Enter Actions · r Refresh · q Quit"
+		medFtr = "↑↓ Move · ⏎ Actions · r Refresh · q Quit"
+		shortFtr = "↑↓ · ⏎ Actions · r · q"
+		box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
+		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
+	case screenActions:
+		item := m.rows[m.cursor]
+		boxTitle = "Detail: " + item.tool.Cmd
+		detail := m.buildDetailLines(item, innerW)
+		focused := firstEnabledAction(item.tool, item.probe) >= 0
+		acts := m.buildActionMenuLines(item, focused, innerW)
+		innerH := m.computeInnerHeight(len(detail) + 1 + len(acts))
+		body = m.composeRightBody(true, detail, acts, nil, innerW, innerH)
+		fullFtr = "↑/k ↓/j Action · Enter Select · Esc/← Back"
+		medFtr = "↑↓ Action · ⏎ Select · Esc/← Back"
+		shortFtr = "↑↓ · ⏎ · Esc"
+		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
+		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
+	case screenScope:
+		boxTitle = "Scope: " + m.currentToolName()
+		cards := m.buildScopePickerLines(innerW)
+		innerH := m.computeInnerHeight(len(cards))
+		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
+		fullFtr = "↑/↓ Choose · Enter Confirm · Esc/← Back"
+		medFtr = "↑↓ Scope · ⏎ · Esc"
+		shortFtr = "↑↓ · ⏎ · Esc"
+		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
+		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
+	default: // screenConfirm
+		boxTitle = "Confirm: " + m.currentToolName()
+		if m.action == actionRemove {
+			borderSt = dangerBorderChr
+			titleSt = errStyle.Bold(true)
+		}
+		cards := m.buildConfirmLines(innerW)
+		innerH := m.computeInnerHeight(len(cards))
+		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
+		fullFtr = "Enter Execute · Esc/← Back"
+		medFtr = "⏎ Execute · Esc/← Back"
+		shortFtr = "⏎ Run · Esc"
+		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
+		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	}
-	return box.Render(strings.Join(sections, "\n")) + "\n"
 }
 
-func (m *model) viewList(b *strings.Builder, innerW int) string {
+func (m *model) assembleSingleFrame(totalBoxW int, box, fullFtr, medFtr, shortFtr string) string {
+	lines := []string{
+		m.renderTopBar(totalBoxW),
+		box,
+	}
+	if status := m.renderStatus(totalBoxW); status != "" {
+		lines = append(lines, status)
+	}
+	lines = append(lines, m.adaptiveFooter(totalBoxW, fullFtr, medFtr, shortFtr))
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) buildSingleListLines(innerW, innerH int) ([]string, string) {
 	if len(m.rows) == 0 {
-		b.WriteString("No tools in catalog for " + m.platform + ".\n")
-		return "r Refresh · q/Esc Quit"
+		return []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", innerW))}, ""
 	}
+	headerLines := 0
+	if innerH >= 5 && innerW >= 24 {
+		headerLines = 2
+	}
+	capacity := innerH - headerLines
+	if capacity < 1 {
+		capacity = 1
+	}
+	start, end, badge := m.visibleWindow(capacity)
 
-	cmdW, stateW, verW, methodW, scopeW := lipgloss.Width("COMMAND"), 11, lipgloss.Width("VERSION"), lipgloss.Width("METHOD"), lipgloss.Width("SCOPE")
+	cmdW, verW, methodW := 4, 3, 6
 	for _, item := range m.rows {
-		if n := lipgloss.Width(item.tool.Cmd); n > cmdW {
-			cmdW = n
+		if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
+			cmdW = w
 		}
-		if v := lipgloss.Width(item.probe.Version); v > verW {
-			verW = v
+		v := item.probe.Version
+		if v == "" {
+			v = "-"
 		}
-		if n := lipgloss.Width(item.tool.Method); n > methodW {
-			methodW = n
+		if w := lipgloss.Width(v); w > verW {
+			verW = w
 		}
-		s := item.probe.Scope
-		if s == "" {
-			s = item.tool.Scope
-		}
-		if w := lipgloss.Width(s); w > scopeW {
-			scopeW = w
+		if w := lipgloss.Width(item.tool.Method); w > methodW {
+			methodW = w
 		}
 	}
-	if cmdW > 14 {
-		cmdW = 14
+	if cmdW > 12 {
+		cmdW = 12
 	}
-	if verW > 12 {
-		verW = 12
+	if verW > 10 {
+		verW = 10
 	}
-	if methodW > 8 {
-		methodW = 8
-	}
-	if scopeW > 10 {
-		scopeW = 10
-	}
-	used := 2 + cmdW + 2 + stateW + 2 + verW + 2 + methodW + 2 + scopeW + 2
-	targetW := innerW - used
-	if targetW < 0 {
-		targetW = 0
+	if methodW > 7 {
+		methodW = 7
 	}
 
-	var hdr string
-	if targetW >= 6 {
-		hdr = fmt.Sprintf("  %-*s  %-*s  %-*s  %-*s  %-*s  %s",
-			cmdW, "COMMAND", stateW, "STATE", verW, "VERSION", methodW, "METHOD", scopeW, "SCOPE", "TARGET")
-	} else {
-		hdr = fmt.Sprintf("  %-*s  %-*s  %-*s  %-*s  %s",
-			cmdW, "COMMAND", stateW, "STATE", verW, "VERSION", methodW, "METHOD", "SCOPE")
+	// Layout options within innerW:
+	// A) 2(prefix)+1(icon)+1(sp)+cmdW+2+verW+2+methodW <= innerW
+	// B) 2(prefix)+1(icon)+1(sp)+cmdW+2+verW <= innerW
+	// C) 2(prefix)+1(icon)+1(sp)+availCmd
+	showMethod := (8 + cmdW + verW + methodW) <= innerW
+	if !showMethod && (6+cmdW+verW) > innerW {
+		if maxCmd := innerW - 9; maxCmd >= 4 && cmdW > maxCmd {
+			cmdW = maxCmd
+		}
+		verW = innerW - (6 + cmdW)
 	}
-	b.WriteString(hdrStyle.Render(truncate(hdr, innerW)) + "\n")
-	b.WriteString(dimStyle.Render(strings.Repeat("─", innerW)) + "\n")
 
-	for i, item := range m.rows {
+	var lines []string
+	if headerLines == 2 {
+		var hdr string
+		if showMethod {
+			hdr = fmt.Sprintf("    %s  %s  %s", padRight("CMD", cmdW), padRight("VER", verW), truncate("METHOD", methodW))
+		} else if verW >= 1 {
+			hdr = fmt.Sprintf("    %s  %s", padRight("CMD", cmdW), truncate("VER", verW))
+		} else {
+			hdr = "    CMD"
+		}
+		lines = append(lines, hdrStyle.Render(truncate(hdr, innerW)))
+		lines = append(lines, dimStyle.Render(strings.Repeat("─", innerW)))
+	}
+
+	for i := start; i < end; i++ {
+		item := m.rows[i]
 		prefix := "  "
 		if i == m.cursor {
 			prefix = cursorMark + " "
 		}
-		stateCell := padRight(stateStyled(stateLabel(item.probe)), stateW)
-		version := item.probe.Version
-		if version == "" {
-			version = "-"
+		icon := stateIconStyled(stateLabel(item.probe))
+		ver := item.probe.Version
+		if ver == "" {
+			ver = "-"
 		}
-		scope := item.probe.Scope
-		if scope == "" {
-			scope = item.tool.Scope
-		}
-		if scope == "" {
-			scope = "-"
-		}
-		target := item.tool.Target
-		if target == "" {
-			target = "(PATH)"
-		}
-
-		methodCell := padRight(truncate(item.tool.Method, methodW), methodW)
-		if item.tool.Method == "recipe" {
-			methodCell = recipeTag.Render(methodCell)
-		}
-
 		var line string
-		if targetW >= 6 {
-			line = fmt.Sprintf("%s%s  %s  %s  %s  %s  %s",
+		if showMethod {
+			mCell := padRight(truncate(item.tool.Method, methodW), methodW)
+			if item.tool.Method == "recipe" {
+				mCell = recipeTag.Render(mCell)
+			} else {
+				mCell = dimStyle.Render(mCell)
+			}
+			line = fmt.Sprintf("%s%s %s  %s  %s",
 				prefix,
+				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				stateCell,
-				padRight(truncate(version, verW), verW),
-				methodCell,
-				dimStyle.Render(padRight(truncate(scope, scopeW), scopeW)),
-				dimStyle.Render(truncate(target, targetW)),
+				dimStyle.Render(padRight(truncate(ver, verW), verW)),
+				mCell,
+			)
+		} else if verW >= 1 {
+			line = fmt.Sprintf("%s%s %s  %s",
+				prefix,
+				icon,
+				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
+				dimStyle.Render(truncate(ver, verW)),
 			)
 		} else {
-			line = fmt.Sprintf("%s%s  %s  %s  %s  %s",
-				prefix,
-				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				stateCell,
-				padRight(truncate(version, verW), verW),
-				methodCell,
-				dimStyle.Render(truncate(scope, scopeW)),
-			)
+			availCmd := innerW - 4
+			if availCmd < 1 {
+				availCmd = 1
+			}
+			line = fmt.Sprintf("%s%s %s", prefix, icon, truncate(item.tool.Cmd, availCmd))
 		}
 		if i == m.cursor {
 			line = activeRow.Render(padRight(line, innerW))
 		}
-		b.WriteString(line + "\n")
+		lines = append(lines, line)
 	}
-	return "↑/k Up · ↓/j Down · Enter Actions · r Refresh · q/Esc Quit"
+	return lines, badge
 }
 
-func (m *model) viewActions(b *strings.Builder, innerW int) string {
-	item := m.rows[m.cursor]
-	m.renderToolDetails(b, item, innerW)
-	b.WriteString("\n")
-	focused := firstEnabledAction(item.tool, item.probe) >= 0
-	m.renderActionMenu(b, item, focused, innerW)
-	return "↑/k Up · ↓/j Down · Enter Select · Esc/← Back"
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Aligned Windows `codex` target path in `scripts/tools.catalog` with OpenAI's official `install.ps1` default (`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`).
 
+## [0.3.4] - 2026-12-27
+
+### Changed
+
+- Upgraded `zen tui` (`internal/tui/tui.go`) to a 3-tier adaptive `lazygit`-style layout bounded to `106` cols max width: Full Split (`width >= 96`) with full status badges, Compact Split (`62 <= width < 96`) with colored icon-only glyphs (`●`/`○`/`◆`/`✗`), and Single-Pane icon fallback (`width < 62`).
+- Embedded `[1]`/`[2]` pane titles and bottom-right `i/N` scroll indicators (`▲`/`▼`) directly into rounded borders, added `m.height`-aware viewport scrolling (`pgup`/`pgdown`, `g`/`home`, `G`/`end`), equal-height panes with bottom-pinned `Actions`, and `Tab`/`1`/`2` focus switching.
+- Added 9-space hanging-indent wrapping (`wrapText` / `appendWrappedField`) for `Source`, `Path`, `Target`, `Error`, and `Notes`, plus adaptive top summary and footer hints across terminal widths.
+
+### Fixed
+
+- Synced scroll offset after `r` refresh and manual-tool status updates in `lockCurrentItem()`, aligned `viewSinglePane()` header-line accounting when `innerW < 24`, collapsed newlines/tabs in `renderStatus()`, and guarded `Status`/`Method` widths in `buildDetailLines()` for ultra-narrow panes.
+
 ## [0.3.3] - 2026-12-26
 
 ### Changed

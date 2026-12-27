@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Aligned Windows `codex` target path in `scripts/tools.catalog` with OpenAI's official `install.ps1` default (`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`).
 
+## [0.3.5] - 2026-12-27
+
+### Added
+
+- Hybrid live streaming inside `zen tui` (`internal/tui/stream.go`, `screenLog`): `apt`/`recipe` preflight `sudo -v` via `tea.ExecProcess` only when uncached and non-root, then stream combined stdout/stderr (with `DEBIAN_FRONTEND=noninteractive`) inside a scrollable 500-line ring buffer across all 3 layout tiers; `winget` and `remote` binary stream directly; `remote` scripts keep the `tea.ExecProcess` fallback for interactive vendor prompts.
+- Ring-buffer log handling for carriage-return progress overwrites (`\r`), split-chunk CSI/OSC ANSI stripping, UTF-8 boundary carry-over, spinner + elapsed time, auto-scroll pause/resume (`g`/`G`), `Ctrl+C` cancellation with `cmd.WaitDelay`, and green/red completion borders before returning to `[1] Tools`.
+- Unit and subprocess tests (`internal/tui/stream_test.go`) covering `logBuffer`, UTF-8/elapsed helpers, sudo preflight routing, `remote` script fallback, cancellation, missing-binary error handling, and 3-tier `screenLog` rendering.
+
 ## [0.3.4] - 2026-12-27
 
 ### Changed

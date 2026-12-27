@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -35,11 +36,14 @@ const (
 
 // Options configures the TUI runner.
 type Options struct {
-	CatalogPath  string
-	ManifestPath string
-	Out          io.Writer
-	Err          io.Writer
-	Exec         func(args []string) tea.Cmd
+	CatalogPath   string
+	ManifestPath  string
+	Out           io.Writer
+	Err           io.Writer
+	Exec          func(args []string) tea.Cmd
+	StreamExec    func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
+	SudoCheck     func() bool
+	SudoPreflight func(act action, tool string, args []string) tea.Cmd
 }
 
 type screen int
@@ -49,6 +53,7 @@ const (
 	screenActions
 	screenScope
 	screenConfirm
+	screenLog
 )
 
 type action string
@@ -82,24 +87,39 @@ const (
 )
 
 type model struct {
-	opts         Options
-	manager      *kernel.Manager
-	platform     string
-	arch         string
-	width        int
-	height       int
-	rows         []row
-	cursor       int
-	scrollOffset int
-	screen       screen
-	actionCur    int
-	action       action
-	scopeCur     int
-	scope        string
-	fromScope    bool
-	statusKind   statusKind
-	statusMsg    string
-	execFn       func([]string) tea.Cmd
+	opts            Options
+	manager         *kernel.Manager
+	platform        string
+	arch            string
+	width           int
+	height          int
+	rows            []row
+	cursor          int
+	scrollOffset    int
+	screen          screen
+	actionCur       int
+	action          action
+	scopeCur        int
+	scope           string
+	fromScope       bool
+	statusKind      statusKind
+	statusMsg       string
+	execFn          func([]string) tea.Cmd
+	streamFn        func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
+	sudoCheckFn     func() bool
+	sudoPreflightFn func(act action, tool string, args []string) tea.Cmd
+	logRunID        uint64
+	logAction       action
+	logTool         string
+	logBuf          logBuffer
+	logScroll       int
+	logFollow       bool
+	logRunning      bool
+	logErr          error
+	logStart        time.Time
+	logElapsed      time.Duration
+	logSpinnerIdx   int
+	logCancel       context.CancelFunc
 }
 
 var (
@@ -118,6 +138,7 @@ var (
 	labelStyle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("8")).Width(8)
 	dimBorderChr     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	focusBorderChr   = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	okBorderChr      = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	dangerBorderChr  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
 
@@ -161,20 +182,43 @@ func Run(opts Options) error {
 	m := newModel(opts, mgr, env.Platform)
 	if opts.Exec != nil {
 		m.execFn = opts.Exec
-	} else {
+	}
+	if opts.StreamExec != nil {
+		m.streamFn = opts.StreamExec
+	}
+	if opts.SudoCheck != nil {
+		m.sudoCheckFn = opts.SudoCheck
+	}
+	if opts.SudoPreflight != nil {
+		m.sudoPreflightFn = opts.SudoPreflight
+	}
+	if m.execFn == nil || (m.streamFn == nil && opts.Exec == nil) {
 		exe, err := os.Executable()
 		if err != nil {
 			return fmt.Errorf("resolve zencli executable: %w", err)
 		}
-		m.execFn = func(args []string) tea.Cmd {
-			act := m.action
-			toolName := m.currentToolName()
-			cmd := exec.Command(exe, args...)
-			cmd.Env = os.Environ()
-			return tea.ExecProcess(cmd, func(err error) tea.Msg {
-				return execDoneMsg{action: act, tool: toolName, err: err}
-			})
+		if m.execFn == nil {
+			m.execFn = func(args []string) tea.Cmd {
+				act := m.action
+				toolName := m.currentToolName()
+				cmd := exec.Command(exe, args...)
+				cmd.Env = os.Environ()
+				return tea.ExecProcess(cmd, func(err error) tea.Msg {
+					return execDoneMsg{action: act, tool: toolName, err: err}
+				})
+			}
 		}
+		if m.streamFn == nil && opts.Exec == nil {
+			m.streamFn = func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd) {
+				return startStreamProcess(exe, id, act, tool, args)
+			}
+		}
+	}
+	if m.sudoCheckFn == nil {
+		m.sudoCheckFn = hasCachedSudo
+	}
+	if m.sudoPreflightFn == nil {
+		m.sudoPreflightFn = execSudoPreflightCmd
 	}
 	program := tea.NewProgram(m, tea.WithAltScreen())
 	_, err = program.Run()
@@ -182,7 +226,16 @@ func Run(opts Options) error {
 }
 
 func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
-	m := &model{opts: opts, manager: mgr, platform: platform, arch: mgr.Env.Arch}
+	m := &model{
+		opts:            opts,
+		manager:         mgr,
+		platform:        platform,
+		arch:            mgr.Env.Arch,
+		logFollow:       true,
+		streamFn:        opts.StreamExec,
+		sudoCheckFn:     opts.SudoCheck,
+		sudoPreflightFn: opts.SudoPreflight,
+	}
 	m.refresh()
 	return m
 }
@@ -400,6 +453,52 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.screen = screenList
 		m.fromScope = false
 		return m, nil
+	case sudoAuthDoneMsg:
+		if msg.err != nil {
+			m.setStatus(statusErr, fmt.Sprintf("✗ sudo authentication failed: %v", msg.err))
+			m.screen = screenList
+			m.fromScope = false
+			m.syncScrollOffset()
+			return m, nil
+		}
+		return m, m.launchStream(msg.action, msg.tool, msg.args)
+	case logChunkMsg:
+		if msg.id != m.logRunID {
+			return m, nil
+		}
+		m.logBuf.appendChunk(msg.text)
+		if m.logFollow {
+			m.snapLogToBottom()
+		}
+		return m, readNextStreamEvent(msg.id, msg.act, msg.tool, msg.startTime, msg.chunks, msg.done)
+	case logDoneMsg:
+		if msg.id != m.logRunID {
+			return m, nil
+		}
+		if m.logCancel != nil {
+			m.logCancel()
+			m.logCancel = nil
+		}
+		m.logRunning = false
+		m.logErr = msg.err
+		m.logElapsed = msg.elapsed
+		if m.logFollow {
+			m.snapLogToBottom()
+		}
+		if msg.err != nil {
+			m.setStatus(statusErr, fmt.Sprintf("✗ %s %s failed (%s): %v", msg.action, msg.tool, formatElapsed(msg.elapsed), msg.err))
+		} else {
+			m.setStatus(statusOK, fmt.Sprintf("✓ %s %s completed (%s)", msg.action, msg.tool, formatElapsed(msg.elapsed)))
+		}
+		m.refresh()
+		m.fromScope = false
+		return m, nil
+	case logTickMsg:
+		if msg.id != m.logRunID || !m.logRunning {
+			return m, nil
+		}
+		m.logSpinnerIdx = (m.logSpinnerIdx + 1) % len(spinnerFrames)
+		return m, logTickCmd(msg.id)
 	case tea.KeyMsg:
 		return m.handleKey(msg.String())
 	}
@@ -428,6 +527,12 @@ func (m *model) lockCurrentItem() {
 
 func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
+		if m.screen == screenLog && m.logRunning && m.logCancel != nil {
+			m.logCancel()
+			m.logCancel = nil
+			m.setStatus(statusErr, fmt.Sprintf("Cancelling %s %s...", m.logAction, m.logTool))
+			return m, nil
+		}
 		return m, tea.Quit
 	}
 	switch m.screen {
@@ -502,6 +607,30 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 				m.screen = screenActions
 			}
 		}
+	case screenLog:
+		switch key {
+		case "up", "k":
+			m.scrollLog(-1)
+		case "down", "j":
+			m.scrollLog(1)
+		case "pgup":
+			m.scrollLog(-m.currentLogCapacity())
+		case "pgdown":
+			m.scrollLog(m.currentLogCapacity())
+		case "home", "g":
+			m.logScroll = 0
+			m.logFollow = false
+		case "end", "G":
+			m.logFollow = true
+			m.snapLogToBottom()
+		case "enter", "esc", "left", "h", "q":
+			if m.logRunning {
+				m.setStatus(statusInfo, "Press Ctrl+C to cancel running command")
+				return m, nil
+			}
+			m.screen = screenList
+			m.syncScrollOffset()
+		}
 	}
 	return m, nil
 }
@@ -552,11 +681,154 @@ func (m *model) execute() tea.Cmd {
 		args = append(args, "--scope", m.scope)
 	}
 	args = append(args, tool.Cmd)
+
+	// Hybrid live streaming: when streamFn is available and command is not an
+	// interactive vendor script, run inside screenLog (preflighting sudo -v
+	// via tea.ExecProcess only when uncached and non-root).
+	if m.streamFn != nil && !isInteractiveScript(tool) {
+		if needsSudoPreflight(tool, m.platform, m.manager.Env.IsAdmin) {
+			cached := false
+			if m.sudoCheckFn != nil {
+				cached = m.sudoCheckFn()
+			}
+			if !cached && m.sudoPreflightFn != nil {
+				m.setStatus(statusInfo, "Requesting sudo credentials...")
+				return m.sudoPreflightFn(m.action, tool.Cmd, args)
+			}
+		}
+		return m.launchStream(m.action, tool.Cmd, args)
+	}
+
 	m.setStatus(statusInfo, fmt.Sprintf("Running %s %s...", m.action, tool.Cmd))
 	if m.execFn == nil {
 		return nil
 	}
 	return m.execFn(args)
+}
+
+func (m *model) launchStream(act action, toolName string, args []string) tea.Cmd {
+	if m.streamFn == nil {
+		return nil
+	}
+	if m.logCancel != nil {
+		m.logCancel()
+		m.logCancel = nil
+	}
+	m.logRunID++
+	m.logAction = act
+	m.logTool = toolName
+	m.logBuf.reset()
+	m.logScroll = 0
+	m.logFollow = true
+	m.logRunning = true
+	m.logErr = nil
+	m.logStart = time.Now()
+	m.logElapsed = 0
+	m.logSpinnerIdx = 0
+	m.screen = screenLog
+	m.setStatus(statusInfo, fmt.Sprintf("Running %s %s...", act, toolName))
+	cancel, cmd := m.streamFn(m.logRunID, act, toolName, args)
+	m.logCancel = cancel
+	return cmd
+}
+
+func (m *model) currentLogCapacity() int {
+	n := len(m.logBuf.displayLines())
+	if n == 0 {
+		n = 1
+	}
+	innerH := m.computeInnerHeight(maxInt(n+2, len(m.rows)+2))
+	capLines := innerH - 2
+	if capLines < 1 {
+		capLines = 1
+	}
+	return capLines
+}
+
+func (m *model) snapLogToBottom() {
+	total := len(m.logBuf.displayLines())
+	capLines := m.currentLogCapacity()
+	if total <= capLines {
+		m.logScroll = 0
+		return
+	}
+	m.logScroll = total - capLines
+}
+
+func (m *model) scrollLog(delta int) {
+	total := len(m.logBuf.displayLines())
+	capLines := m.currentLogCapacity()
+	maxScroll := total - capLines
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	next := m.logScroll + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= maxScroll {
+		next = maxScroll
+		m.logFollow = true
+	} else {
+		m.logFollow = false
+	}
+	m.logScroll = next
+}
+
+func (m *model) buildLogPaneLines(innerW, innerH int) ([]string, string) {
+	var hdr string
+	if m.logRunning {
+		spin := spinnerFrames[m.logSpinnerIdx%len(spinnerFrames)]
+		elapsed := formatElapsed(time.Since(m.logStart))
+		hdr = infoStyle.Render(spin) + " " + titleStyle.Render(truncate(fmt.Sprintf("%s %s (%s)", m.logAction, m.logTool, elapsed), innerW-2))
+	} else if m.logErr != nil {
+		hdr = errStyle.Bold(true).Render(truncate(fmt.Sprintf("✗ %s %s failed (%s)", m.logAction, m.logTool, formatElapsed(m.logElapsed)), innerW))
+	} else {
+		hdr = okStyle.Bold(true).Render(truncate(fmt.Sprintf("✓ %s %s completed (%s)", m.logAction, m.logTool, formatElapsed(m.logElapsed)), innerW))
+	}
+	div := dimStyle.Render(strings.Repeat("─", innerW))
+
+	capLines := innerH - 2
+	if capLines < 1 {
+		capLines = 1
+	}
+	rawLines := m.logBuf.displayLines()
+	total := len(rawLines)
+
+	start := m.logScroll
+	if m.logFollow || start > total-capLines {
+		start = total - capLines
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + capLines
+	if end > total {
+		end = total
+	}
+
+	out := make([]string, 0, innerH)
+	out = append(out, hdr, div)
+	if total == 0 {
+		out = append(out, dimStyle.Render(truncate("Waiting for output...", innerW)))
+	} else {
+		for i := start; i < end; i++ {
+			out = append(out, truncate(rawLines[i], innerW))
+		}
+	}
+
+	var badge string
+	if total > 0 {
+		badge = fmt.Sprintf("%d-%d/%d", start+1, end, total)
+		if start > 0 && end < total {
+			badge = "▲ " + badge + " ▼"
+		} else if start > 0 {
+			badge = "▲ " + badge
+		} else if end < total {
+			badge = badge + " ▼"
+		}
+	}
+	return out, badge
 }
 
 func stateLabel(probe kernel.ProbeResult) string {
@@ -1078,11 +1350,15 @@ func (m *model) viewSplit() string {
 		case screenConfirm:
 			cardLines = m.buildConfirmLines(rightInner)
 			usePinnedSplit = false
+		case screenLog:
+			usePinnedSplit = false
 		}
 	}
 
 	naturalRightH := len(cardLines)
-	if usePinnedSplit {
+	if m.screen == screenLog {
+		naturalRightH = maxInt(8, len(m.logBuf.displayLines())+2)
+	} else if usePinnedSplit {
 		naturalRightH = len(detailLines) + 1 + len(bottomLines)
 	}
 	innerH := m.computeInnerHeight(maxInt(naturalLeftH, naturalRightH))
@@ -1097,9 +1373,15 @@ func (m *model) viewSplit() string {
 	}
 	leftPane := renderBox("[1] Tools", badge, leftBody, leftInner, innerH, leftBorder, leftTitleSt)
 
-	rightBody := m.composeRightBody(usePinnedSplit, detailLines, bottomLines, cardLines, rightInner, innerH)
+	var rightBody []string
+	var rightBadge string
+	if m.screen == screenLog {
+		rightBody, rightBadge = m.buildLogPaneLines(rightInner, innerH)
+	} else {
+		rightBody = m.composeRightBody(usePinnedSplit, detailLines, bottomLines, cardLines, rightInner, innerH)
+	}
 	rightTitle, rightBorder, rightTitleSt, fullFtr, medFtr, shortFtr := m.rightPaneChrome()
-	rightPane := renderBox(rightTitle, "", rightBody, rightInner, innerH, rightBorder, rightTitleSt)
+	rightPane := renderBox(rightTitle, rightBadge, rightBody, rightInner, innerH, rightBorder, rightTitleSt)
 
 	totalBoxW := (leftInner + 4) + (rightInner + 4)
 	lines := []string{
@@ -1146,6 +1428,23 @@ func (m *model) rightPaneChrome() (title string, borderSt, titleSt lipgloss.Styl
 			"Enter Execute · Esc/← Back",
 			"Enter Execute · Esc/← Back",
 			"⏎ Run · Esc"
+	case screenLog:
+		if m.logRunning {
+			return "[2] Running: " + m.logTool, focusBorderChr, titleStyle,
+				"↑/k ↓/j Scroll · g/G Top/End · Ctrl+C Cancel",
+				"↑↓ Scroll · g/G · Ctrl+C Cancel",
+				"↑↓ · ^C Cancel"
+		}
+		if m.logErr != nil {
+			return "[2] Failed: " + m.logTool, dangerBorderChr, errStyle.Bold(true),
+				"↑/k ↓/j Scroll · Enter/Esc Return",
+				"↑↓ Scroll · ⏎/Esc Return",
+				"⏎/Esc Return"
+		}
+		return "[2] Done: " + m.logTool, okBorderChr, okStyle.Bold(true),
+			"↑/k ↓/j Scroll · Enter/Esc Return",
+			"↑↓ Scroll · ⏎/Esc Return",
+			"⏎/Esc Return"
 	default:
 		return "[2] Detail: " + cmd, dimBorderChr, inactiveHdrStyle, "", "", ""
 	}
@@ -1532,6 +1831,31 @@ func (m *model) viewSinglePane() string {
 		medFtr = "↑↓ Scope · ⏎ · Esc"
 		shortFtr = "↑↓ · ⏎ · Esc"
 		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
+		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
+	case screenLog:
+		if m.logRunning {
+			boxTitle = "Running: " + m.logTool
+			fullFtr = "↑/k ↓/j Scroll · g/G Top/End · Ctrl+C Cancel"
+			medFtr = "↑↓ Scroll · g/G · Ctrl+C Cancel"
+			shortFtr = "↑↓ · ^C Cancel"
+		} else if m.logErr != nil {
+			boxTitle = "Failed: " + m.logTool
+			borderSt = dangerBorderChr
+			titleSt = errStyle.Bold(true)
+			fullFtr = "↑/k ↓/j Scroll · Enter/Esc Return"
+			medFtr = "↑↓ Scroll · ⏎/Esc Return"
+			shortFtr = "⏎/Esc Return"
+		} else {
+			boxTitle = "Done: " + m.logTool
+			borderSt = okBorderChr
+			titleSt = okStyle.Bold(true)
+			fullFtr = "↑/k ↓/j Scroll · Enter/Esc Return"
+			medFtr = "↑↓ Scroll · ⏎/Esc Return"
+			shortFtr = "⏎/Esc Return"
+		}
+		innerH := m.computeInnerHeight(maxInt(8, len(m.logBuf.displayLines())+2))
+		body, badge = m.buildLogPaneLines(innerW, innerH)
+		box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
 		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	default: // screenConfirm
 		boxTitle = "Confirm: " + m.currentToolName()

@@ -2,35 +2,28 @@
 # Orchestrates MCP configurations for: opencode, agy, claude, codex, cursor
 # Reference SSOT: https://github.com/venhdev/zenforge/blob/main/MCP.md
 
-_zen_get_mcp_manager() {
-  local root="${DOTFILES:-$(_get_zen_root 2>/dev/null || echo "$HOME/.config/dotfiles")}"
-  if [[ -f "$root/modules/mcp/mcp-manager.py" ]]; then
-    echo "$root/modules/mcp/mcp-manager.py"
+_zen_resolve_mcp_file() {
+  local filename="$1"
+  local root=""
+  if declare -F _get_zen_root >/dev/null 2>&1; then
+    root="$(_get_zen_root 2>/dev/null || true)"
+  fi
+  root="${root:-${ZENCLI:-${DOTFILES:-$HOME/.config/zencli}}}"
+  if [[ -f "$root/modules/mcp/$filename" ]]; then
+    echo "$root/modules/mcp/$filename"
     return 0
   fi
   local current_dir
   current_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P 2>/dev/null || true)"
-  if [[ -f "$current_dir/mcp-manager.py" ]]; then
-    echo "$current_dir/mcp-manager.py"
+  if [[ -f "$current_dir/$filename" ]]; then
+    echo "$current_dir/$filename"
     return 0
   fi
   return 1
 }
 
-_zen_get_mcp_tui() {
-  local root="${DOTFILES:-$(_get_zen_root 2>/dev/null || echo "$HOME/.config/dotfiles")}"
-  if [[ -f "$root/modules/mcp/mcp-tui.sh" ]]; then
-    echo "$root/modules/mcp/mcp-tui.sh"
-    return 0
-  fi
-  local current_dir
-  current_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P 2>/dev/null || true)"
-  if [[ -f "$current_dir/mcp-tui.sh" ]]; then
-    echo "$current_dir/mcp-tui.sh"
-    return 0
-  fi
-  return 1
-}
+_zen_get_mcp_manager() { _zen_resolve_mcp_file "mcp-manager.py"; }
+_zen_get_mcp_tui() { _zen_resolve_mcp_file "mcp-tui.sh"; }
 
 _zen_cmd_mcp() {
   if [[ "${1:-}" == "tui" ]]; then

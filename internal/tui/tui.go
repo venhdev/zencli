@@ -125,9 +125,9 @@ type model struct {
 	cachedRowsVer   uint64
 	cachedBudgetW   int
 	cachedTier      layoutTier
-	cachedLeftInner int
-	cachedRightIn   int
-	cachedValid     bool
+	cachedLeftInner  int
+	cachedRightInner int
+	cachedValid      bool
 }
 
 var (
@@ -435,13 +435,16 @@ func (m *model) hasStatus() bool {
 	return m.statusKind != statusNone && m.statusMsg != ""
 }
 
+func collapseWhitespaceLines(s string) string {
+	clean := strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\t", " ")
+	return strings.Join(strings.Split(clean, "\n"), " ")
+}
+
 func (m *model) renderStatus(maxW int) string {
 	if !m.hasStatus() {
 		return ""
 	}
-	clean := strings.ReplaceAll(strings.ReplaceAll(m.statusMsg, "\r\n", "\n"), "\t", " ")
-	clean = strings.Join(strings.Split(clean, "\n"), " ")
-	msg := truncate(clean, maxW)
+	msg := truncate(collapseWhitespaceLines(m.statusMsg), maxW)
 	switch m.statusKind {
 	case statusOK:
 		return okStyle.Render(msg)
@@ -529,7 +532,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *model) lockCurrentItem() {
+func (m *model) openActionsForCurrent() {
 	if len(m.rows) == 0 {
 		return
 	}
@@ -575,7 +578,7 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 		case "pgdown":
 			m.moveListCursor(m.cursor + m.listPageSize())
 		case "enter", "right", "l", "tab", "2":
-			m.lockCurrentItem()
+			m.openActionsForCurrent()
 		case "r":
 			m.setStatus(statusInfo, "↻ Refreshed local probes")
 			m.refresh()
@@ -955,9 +958,7 @@ func wrapText(s string, width, maxLines int) []string {
 	if width <= 0 {
 		return []string{""}
 	}
-	clean := strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\t", " ")
-	clean = strings.Join(strings.Split(clean, "\n"), " ")
-	clean = strings.TrimSpace(clean)
+	clean := strings.TrimSpace(collapseWhitespaceLines(s))
 	if clean == "" {
 		return []string{""}
 	}
@@ -1209,19 +1210,18 @@ func (m *model) View() string {
 	return m.viewSinglePane()
 }
 
-func (m *model) measureSplitWidths(tier layoutTier, budgetW int) (leftInner, rightInner int) {
+func (m *model) resolveSplitWidths(tier layoutTier, budgetW int) (leftInner, rightInner int) {
 	if m.cachedValid && m.cachedRowsVer == m.rowsVer && m.cachedTier == tier && m.cachedBudgetW == budgetW {
-		return m.cachedLeftInner, m.cachedRightIn
+		return m.cachedLeftInner, m.cachedRightInner
 	}
 	defer func() {
 		m.cachedRowsVer = m.rowsVer
 		m.cachedTier = tier
 		m.cachedBudgetW = budgetW
 		m.cachedLeftInner = leftInner
-		m.cachedRightIn = rightInner
+		m.cachedRightInner = rightInner
 		m.cachedValid = true
 	}()
-	const stateFullW = 11
 	if tier == tierFullSplit {
 		cmdW, verW := lipgloss.Width("COMMAND"), lipgloss.Width("VER")
 		for _, item := range m.rows {
@@ -1344,7 +1344,7 @@ func (m *model) viewSplit() string {
 	if budgetW > maxSplitTotalWidth {
 		budgetW = maxSplitTotalWidth
 	}
-	leftInner, rightInner := m.measureSplitWidths(tier, budgetW)
+	leftInner, rightInner := m.resolveSplitWidths(tier, budgetW)
 
 	leftHeaderLines := 0
 	if tier == tierFullSplit && len(m.rows) > 0 {

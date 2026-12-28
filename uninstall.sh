@@ -17,7 +17,7 @@ can_prompt_interactively() {
 }
 
 if [[ "${1:-}" == "-y" || "${1:-}" == "--yes" ]]; then
-  CONFIRMED=1
+  :
 elif can_prompt_interactively; then
   read -rp "Uninstall dotfiles? [y/N] " a </dev/tty
   [[ $a =~ ^[Yy]$ ]] || { echo "Cancelled"; exit; }
@@ -29,23 +29,11 @@ fi
 echo "Uninstalling dotfiles from $DIR..."
 
 # 1. Deterministic rollback using .installed.json if present
-if [[ -f "$MANIFEST" ]]; then
-  echo "Reading install manifest: $MANIFEST"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c '
-import json, os, re, shutil, sys
-
-manifest_file = sys.argv[1]
-try:
-    with open(manifest_file, "r") as f:
-        data = json.load(f)
-except Exception:
-    sys.exit(0)
-
+_strip_hooks_py='
+import os, re, sys
 load_re = re.compile(r"^# Load (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
 unset_re = re.compile(r"^unset _(?:cfg|f) (?:DOTFILES|ZEN|ZENCLI)\s*$")
 end_re = re.compile(r"^# End (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
-
 def strip_zencli_hooks(content):
     lines = content.splitlines()
     out = []
@@ -60,10 +48,7 @@ def strip_zencli_hooks(content):
                 if load_re.match(lines[j]):
                     break
                 end_marker = end_re.match(lines[j])
-                if end_marker and end_marker.group(1) == name:
-                    end_idx = j
-                    break
-                if unset_re.match(lines[j]):
+                if (end_marker and end_marker.group(1) == name) or unset_re.match(lines[j]):
                     end_idx = j
                     break
                 j += 1
@@ -76,6 +61,21 @@ def strip_zencli_hooks(content):
         i += 1
     result = "\n".join(out).rstrip()
     return result + "\n" if result else ""
+'
+
+if [[ -f "$MANIFEST" ]]; then
+  echo "Reading install manifest: $MANIFEST"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$MANIFEST" <<PY
+import json, shutil, subprocess
+$_strip_hooks_py
+
+manifest_file = sys.argv[1]
+try:
+    with open(manifest_file, "r") as f:
+        data = json.load(f)
+except Exception:
+    sys.exit(0)
 
 # 1. Restore symlinks / backups
 for item in data.get("symlinks", []):
@@ -85,13 +85,13 @@ for item in data.get("symlinks", []):
         try:
             os.unlink(link)
             print(f"✔ Removed symlink: {link}")
-        except Exception:
+        except OSError:
             pass
     if backup and os.path.exists(backup) and link:
         try:
             shutil.move(backup, link)
             print(f"✔ Restored backup: {link} from {backup}")
-        except Exception:
+        except OSError:
             pass
 
 # 2. Clean shell hooks
@@ -105,10 +105,17 @@ for rc in data.get("shell_hooks", []):
                 f.write(cleaned)
             print(f"✔ Cleaned shell hook from: {rc}")
 
-# 3. Unset git includes
+# 3. Unset git includes (safe argv invocation, no shell interpolation)
 for git_inc in data.get("git_includes", []):
-    os.system(f"git config --global --unset-all include.path \"{git_inc}\" 2>/dev/null")
-    print(f"✔ Unset git include: {git_inc}")
+    if not git_inc:
+        continue
+    res = subprocess.run(
+        ["git", "config", "--global", "--unset-all", "include.path", str(git_inc)],
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if res.returncode in (0, 5):
+        print(f"✔ Unset git include: {git_inc}")
 
 # 4. Clean user-installed tools tracked in manifest
 home_root = os.path.abspath(os.path.expanduser("~"))
@@ -132,9 +139,9 @@ for tool_name, tool_data in data.get("tools", {}).items():
             try:
                 os.remove(bin_path)
                 print(f"✔ Removed managed tool binary: {bin_path}")
-            except Exception:
+            except OSError:
                 pass
-' "$MANIFEST"
+PY
   fi
 fi
 
@@ -143,54 +150,38 @@ clean_rc_fallback() {
   local rc="$1"
   [[ -f "$rc" ]] || return 0
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$rc" <<'PY'
-import re, sys
-
+    python3 - "$rc" <<PY
+$_strip_hooks_py
 path = sys.argv[1]
 with open(path, "r") as f:
     content = f.read()
-
-load_re = re.compile(r"^# Load (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
-unset_re = re.compile(r"^unset _(?:cfg|f) (?:DOTFILES|ZEN|ZENCLI)\s*$")
-end_re = re.compile(r"^# End (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
-
-lines = content.splitlines()
-out = []
-i = 0
-while i < len(lines):
-    marker = load_re.match(lines[i])
-    if marker:
-        name = marker.group(1)
-        j = i + 1
-        end_idx = None
-        while j < len(lines):
-            if load_re.match(lines[j]):
-                break
-            end_marker = end_re.match(lines[j])
-            if end_marker and end_marker.group(1) == name:
-                end_idx = j
-                break
-            if unset_re.match(lines[j]):
-                end_idx = j
-                break
-            j += 1
-        if end_idx is not None:
-            i = end_idx + 1
-            while i < len(lines) and not lines[i].strip():
-                i += 1
-            continue
-    out.append(lines[i])
-    i += 1
-
-result = "\n".join(out).rstrip()
-cleaned = (result + "\n") if result else ""
+cleaned = strip_zencli_hooks(content)
 if cleaned != content:
     with open(path, "w") as f:
         f.write(cleaned)
     print(f"✔ Cleaned shell hook from: {path}")
 PY
   else
-    sed -i -E '/^# Load (dotfiles|zen|zencli|Zen|ZenCLI)$/,/^(unset _(cfg|f) (DOTFILES|ZEN|ZENCLI)|# End (dotfiles|zen|zencli|Zen|ZenCLI))$/d' "$rc"
+    local tmp
+    tmp="$(mktemp "${rc}.XXXXXX")" || return 1
+    if awk '
+      /^# Load (dotfiles|zen|zencli|Zen|ZenCLI)$/ {
+        if (in_block) printf "%s", buf
+        in_block = 1; buf = $0 ORS; next
+      }
+      in_block {
+        buf = buf $0 ORS
+        if ($0 ~ /^(unset _(cfg|f) (DOTFILES|ZEN|ZENCLI)|# End (dotfiles|zen|zencli|Zen|ZenCLI))$/) {
+          in_block = 0; buf = ""; next
+        }
+        next
+      }
+      { print }
+      END { if (in_block) printf "%s", buf }
+    ' "$rc" > "$tmp" && mv "$tmp" "$rc"; then
+      return 0
+    fi
+    rm -f "$tmp"
   fi
 }
 for rc in "$BASHRC" "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.zshrc"; do

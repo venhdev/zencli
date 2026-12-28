@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/venhdev/zencli/internal/catalog"
-	"github.com/venhdev/zencli/internal/manifest"
 )
 
 func (m *Manager) installRemote(ctx context.Context, tool catalog.Tool) error {
@@ -57,11 +56,7 @@ func (m *Manager) installRemote(ctx context.Context, tool catalog.Tool) error {
 	default:
 		return fmt.Errorf("unsupported remote kind %q for %s", tool.Kind, tool.Cmd)
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, "user")
+	return m.verifyAndRecord(ctx, tool, "user")
 }
 
 func (m *Manager) updateRemote(ctx context.Context, tool catalog.Tool) error {
@@ -77,12 +72,7 @@ func (m *Manager) removeRemote(ctx context.Context, tool catalog.Tool) error {
 		return fmt.Errorf("remove %s: %w", target, err)
 	}
 	m.printf("Removed user binary: %s\n", target)
-	data, err := m.loadData()
-	if err != nil {
-		return err
-	}
-	manifest.Remove(data, tool.Cmd)
-	return m.saveData(data)
+	return m.removeManifestEntry(tool.Cmd)
 }
 
 const maxRemoteAssetBytes int64 = 512 << 20 // 512 MiB
@@ -151,11 +141,6 @@ func compareSHA256(sum []byte, expected string) error {
 		return fmt.Errorf("expected %s, got %s", want, actual)
 	}
 	return nil
-}
-
-func verifySHA256Bytes(data []byte, expected string) error {
-	sum := sha256.Sum256(data)
-	return compareSHA256(sum[:], expected)
 }
 
 func verifySHA256(filePath, expected string) error {

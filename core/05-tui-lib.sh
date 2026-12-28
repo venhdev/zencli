@@ -153,20 +153,21 @@ _tui_clear() {
 _tui_read_key() {
   local __trk_out_var="$1"
   local __trk_key=""
+  local __trk_val=""
 
   if (( _TUI_DIRTY )); then
     _TUI_DIRTY=0
-    eval "$__trk_out_var='REDRAW'"
+    printf -v "$__trk_out_var" '%s' 'REDRAW'
     return
   fi
 
   if ! IFS= read -rsn1 __trk_key < /dev/tty 2>/dev/null; then
     if (( _TUI_DIRTY )); then
       _TUI_DIRTY=0
-      eval "$__trk_out_var='REDRAW'"
+      printf -v "$__trk_out_var" '%s' 'REDRAW'
       return
     fi
-    eval "$__trk_out_var='QUIT'"
+    printf -v "$__trk_out_var" '%s' 'QUIT'
     return
   fi
 
@@ -174,26 +175,26 @@ _tui_read_key() {
     local __trk_seq=""
     read -rsn2 -t 0.1 __trk_seq < /dev/tty 2>/dev/null || __trk_seq=""
     case "$__trk_seq" in
-      "[A"|"OA") eval "$__trk_out_var='UP'" ;;
-      "[B"|"OB") eval "$__trk_out_var='DOWN'" ;;
-      "[C"|"OC") eval "$__trk_out_var='RIGHT'" ;;
-      "[D"|"OD") eval "$__trk_out_var='LEFT'" ;;
-      "")        eval "$__trk_out_var='ESC'" ;;
-      *)         eval "$__trk_out_var='ESC'" ;;
+      "[A"|"OA") __trk_val='UP' ;;
+      "[B"|"OB") __trk_val='DOWN' ;;
+      "[C"|"OC") __trk_val='RIGHT' ;;
+      "[D"|"OD") __trk_val='LEFT' ;;
+      *)         __trk_val='ESC' ;;
     esac
   elif [[ "$__trk_key" == "k" || "$__trk_key" == "K" ]]; then
-    eval "$__trk_out_var='UP'"
+    __trk_val='UP'
   elif [[ "$__trk_key" == "j" || "$__trk_key" == "J" ]]; then
-    eval "$__trk_out_var='DOWN'"
+    __trk_val='DOWN'
   elif [[ "$__trk_key" == " " ]]; then
-    eval "$__trk_out_var='SPACE'"
+    __trk_val='SPACE'
   elif [[ "$__trk_key" == "q" || "$__trk_key" == "Q" || "$__trk_key" == $'\x03' || "$__trk_key" == $'\x04' ]]; then
-    eval "$__trk_out_var='QUIT'"
+    __trk_val='QUIT'
   elif [[ "$__trk_key" == "" || "$__trk_key" == $'\r' || "$__trk_key" == $'\n' ]]; then
-    eval "$__trk_out_var='ENTER'"
+    __trk_val='ENTER'
   else
-    eval "$__trk_out_var=\"CHAR:$__trk_key\""
+    __trk_val="CHAR:$__trk_key"
   fi
+  printf -v "$__trk_out_var" '%s' "$__trk_val"
 }
 
 # Render Standard Header with dynamic width
@@ -650,21 +651,10 @@ _tui_select_many() {
       DOWN)
         if (( cursor < count - 1 )); then cursor=$((cursor + 1)); else cursor=0; fi
         ;;
-      SPACE)
-        if (( has_toggle_all && cursor == 0 )); then
-          local all_on=1
-          for ((idx=1; idx<count; idx++)); do
-            (( sel[idx] == 0 )) && { all_on=0; break; }
-          done
-          for ((idx=1; idx<count; idx++)); do
-            sel[idx]=$(( 1 - all_on ))
-          done
-        else
+      SPACE|CHAR:a|CHAR:A)
+        if [[ "$key" == "SPACE" ]] && (( ! has_toggle_all || cursor != 0 )); then
           sel[cursor]=$(( 1 - sel[cursor] ))
-        fi
-        ;;
-      TOGGLE_ALL|ALL|CHAR:a|CHAR:A)
-        if (( has_toggle_all )); then
+        elif (( has_toggle_all )); then
           local all_on=1
           for ((idx=1; idx<count; idx++)); do
             (( sel[idx] == 0 )) && { all_on=0; break; }

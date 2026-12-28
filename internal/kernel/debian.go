@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// AptRepoSpec describes a deb822 APT repository source entry.
-type AptRepoSpec struct {
+// aptRepoSpec describes a deb822 APT repository source entry.
+type aptRepoSpec struct {
 	Name       string
 	KeyURL     string
 	URI        string
@@ -100,7 +100,7 @@ func (m *Manager) aptRemoveIgnoreMissing(ctx context.Context, pkgs ...string) (s
 	return stepDone, nil
 }
 
-func (m *Manager) addAptDeb822Repo(ctx context.Context, spec AptRepoSpec) error {
+func (m *Manager) addAptDeb822Repo(ctx context.Context, spec aptRepoSpec) error {
 	if err := m.ensureAptIndex(ctx); err != nil {
 		return err
 	}

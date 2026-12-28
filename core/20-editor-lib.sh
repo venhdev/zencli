@@ -72,15 +72,23 @@ set_editor() {
     [[ -d "$tmp_dir" ]] || mkdir -p "$tmp_dir" 2>/dev/null || true
   fi
 
-  if grep -qE '^[[:space:]]*export[[:space:]]+EDITOR=' "$env_file" 2>/dev/null; then
-    local tmp; tmp="$(mktemp "${tmp_dir}/env.XXXXXX")"
-    sed "s|^[[:space:]]*export[[:space:]]\+EDITOR=.*|export EDITOR=\"$chosen\"|" "$env_file" > "$tmp" && mv "$tmp" "$env_file"
-  elif grep -qE '^[[:space:]]*EDITOR=' "$env_file" 2>/dev/null; then
-    local tmp; tmp="$(mktemp "${tmp_dir}/env.XXXXXX")"
-    sed "s|^[[:space:]]*EDITOR=.*|EDITOR=\"$chosen\"|" "$env_file" > "$tmp" && mv "$tmp" "$env_file"
+  local tmp
+  tmp="$(mktemp "${tmp_dir}/env.XXXXXX")" || return 1
+  if awk -v val="$chosen" '
+    !done && $0 ~ /^[[:space:]]*(export[[:space:]]+)?EDITOR=/ {
+      printf "export EDITOR=\"%s\"\n", val
+      done = 1
+      next
+    }
+    { print }
+    END {
+      if (!done) printf "export EDITOR=\"%s\"\n", val
+    }
+  ' "$env_file" > "$tmp" && mv "$tmp" "$env_file"; then
+    echo "✓ Default EDITOR set and persisted to '$chosen' in ~/.env"
   else
-    printf 'export EDITOR="%s"\n' "$chosen" >> "$env_file"
+    rm -f "$tmp"
+    echo "✗ Failed to persist EDITOR in ~/.env" >&2
+    return 1
   fi
-
-  echo "✓ Default EDITOR set and persisted to '$chosen' in ~/.env"
 }

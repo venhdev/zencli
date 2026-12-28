@@ -136,18 +136,18 @@ dirsize() {
   local clean_target="${target%/}"
   [[ -z "$clean_target" ]] && clean_target="/"
 
-  local cmd
+  local du_output
   if du -d 1 -k /dev/null &>/dev/null; then
-    cmd="du -d 1 -k \"$target\" 2>/dev/null"
+    du_output="$(du -d 1 -k -- "$target" 2>/dev/null)"
   else
-    cmd="du -k --max-depth=1 \"$target\" 2>/dev/null"
+    du_output="$(du -k --max-depth=1 -- "$target" 2>/dev/null)"
   fi
 
-  local du_output
-  du_output="$(eval "$cmd")"
-
   local total_line
-  total_line="$(printf "%s\n" "$du_output" | grep -E "[[:space:]]+(\./?|${clean_target}/?)$" | tail -n 1)"
+  total_line="$(printf "%s\n" "$du_output" | awk -v tgt="$clean_target" '
+    $NF == "." || $NF == "./" || $NF == tgt || $NF == tgt "/" { last = $0 }
+    END { print last }
+  ')"
   if [[ -z "$total_line" ]]; then
     total_line="$(printf "%s\n" "$du_output" | tail -n 1)"
   fi
@@ -156,7 +156,9 @@ dirsize() {
   [[ "$total_kb" =~ ^[0-9]+$ ]] || total_kb=0
 
   local raw_output
-  raw_output="$(printf "%s\n" "$du_output" | grep -v -E "[[:space:]]+(\./?|${clean_target}/?)$" | sort -nr)"
+  raw_output="$(printf "%s\n" "$du_output" | awk -v tgt="$clean_target" '
+    !($NF == "." || $NF == "./" || $NF == tgt || $NF == tgt "/")
+  ' | sort -nr)"
 
   local awk_script='
   function human(k) {
@@ -185,12 +187,12 @@ dirsize() {
   if [[ -z "$raw_output" ]]; then
     local total_human
     total_human="$(awk -v k="$total_kb" '
-    function human(k) {
-      if (k >= 1048576) return sprintf("%.2f GB", k / 1048576);
-      if (k >= 1024) return sprintf("%.2f MB", k / 1024);
-      return sprintf("%d KB", k);
-    }
-    BEGIN { print human(k); }
+      function human(k) {
+        if (k >= 1048576) return sprintf("%.2f GB", k / 1048576);
+        if (k >= 1024) return sprintf("%.2f MB", k / 1024);
+        return sprintf("%d KB", k);
+      }
+      BEGIN { print human(k); }
     ')"
     echo "No subdirectories found in '$target'."
     echo "TOTAL: $total_human ('$target')"
@@ -250,11 +252,10 @@ h() {
   fi
 
   if [[ -n "${ZSH_VERSION:-}" ]]; then
-    if [[ -n "$query" ]]; then
-      fc -l -n 1 2>/dev/null | grep -i -F -- "$query" | grep -v -E '^[[:space:]]*h([[:space:]]|$)' | tail -n "$limit" | awk '{printf " \033[0;90m%2d)\033[0m %s\n", NR, $0}'
-    else
-      fc -l -n 1 2>/dev/null | grep -v -E '^[[:space:]]*h([[:space:]]|$)' | tail -n "$limit" | awk '{printf " \033[0;90m%2d)\033[0m %s\n", NR, $0}'
-    fi
+    fc -l -n 1 2>/dev/null | \
+      if [[ -n "$query" ]]; then grep -i -F -- "$query"; else cat; fi | \
+      grep -v -E '^[[:space:]]*h([[:space:]]|$)' | \
+      tail -n "$limit" | awk '{printf " \033[0;90m%2d)\033[0m %s\n", NR, $0}'
   else
     HISTTIMEFORMAT="" history | sed -E 's/^[[:space:]]*[0-9]+[[:space:]]+//' | \
       grep -v -E '^[[:space:]]*h([[:space:]]|$)' | \

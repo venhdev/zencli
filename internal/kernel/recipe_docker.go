@@ -56,7 +56,7 @@ func (dockerEngineRecipe) Install(ctx context.Context, m *Manager, tool catalog.
 				if err != nil {
 					return stepDone, err
 				}
-				return stepDone, m.addAptDeb822Repo(ctx, AptRepoSpec{
+				return stepDone, m.addAptDeb822Repo(ctx, aptRepoSpec{
 					Name:       "docker",
 					KeyURL:     fmt.Sprintf("https://download.docker.com/linux/%s/gpg", distro),
 					URI:        fmt.Sprintf("https://download.docker.com/linux/%s", distro),

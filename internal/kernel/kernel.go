@@ -141,13 +141,7 @@ func (m *Manager) printf(format string, args ...any) {
 }
 
 func (m *Manager) run(ctx context.Context, name string, args ...string) error {
-	out, err := m.Env.Exec.Run(ctx, name, args...)
-	if out != "" {
-		fmt.Fprint(m.Out, out)
-		if !strings.HasSuffix(out, "\n") {
-			fmt.Fprintln(m.Out)
-		}
-	}
+	_, err := m.runCapture(ctx, name, args...)
 	if err != nil {
 		return fmt.Errorf("command failed: %s %s: %w", name, strings.Join(args, " "), err)
 	}
@@ -162,21 +156,6 @@ func (m *Manager) runStream(ctx context.Context, name string, args ...string) er
 		return nil
 	}
 	return m.run(ctx, name, args...)
-}
-
-func (m *Manager) loadData() (map[string]any, error) {
-	data, err := m.Store.Load()
-	if err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-func (m *Manager) saveData(data map[string]any) error {
-	if err := m.Store.Save(data); err != nil {
-		return err
-	}
-	return nil
 }
 
 // RenderTemplate expands simple platform placeholders in remote URLs and targets.
@@ -312,16 +291,7 @@ func (m *Manager) ProbeAllWithTimeout(ctx context.Context, tools []catalog.Tool,
 	}
 	var scopes map[string]string
 	if loaded, err := m.Store.Load(); err == nil {
-		if toolsMap, ok := loaded["tools"].(map[string]any); ok {
-			scopes = make(map[string]string, len(toolsMap))
-			for name, raw := range toolsMap {
-				if rec, ok := raw.(map[string]any); ok {
-					if s := manifest.StringField(rec, "scope"); s != "" {
-						scopes[name] = s
-					}
-				}
-			}
-		}
+		scopes = manifest.Scopes(loaded)
 	}
 	workers := 8
 	if len(tools) < workers {
@@ -373,7 +343,7 @@ func (m *Manager) recordInstalled(tool catalog.Tool, probe ProbeResult, scope st
 	if scope != "" {
 		probe.Scope = scope
 	}
-	data, err := m.loadData()
+	data, err := m.Store.Load()
 	if err != nil {
 		return err
 	}
@@ -384,7 +354,24 @@ func (m *Manager) recordInstalled(tool catalog.Tool, probe ProbeResult, scope st
 		Version:    probe.Version,
 		BinaryPath: probe.Path,
 	}, timeNow())
-	return m.saveData(data)
+	return m.Store.Save(data)
+}
+
+func (m *Manager) verifyAndRecord(ctx context.Context, tool catalog.Tool, scope string) error {
+	probe, err := m.verifyInstalled(ctx, tool)
+	if err != nil {
+		return err
+	}
+	return m.recordInstalled(tool, probe, scope)
+}
+
+func (m *Manager) removeManifestEntry(cmd string) error {
+	data, err := m.Store.Load()
+	if err != nil {
+		return err
+	}
+	manifest.Remove(data, cmd)
+	return m.Store.Save(data)
 }
 
 func validateScopeValue(tool catalog.Tool, scope string) error {
@@ -520,7 +507,7 @@ func (m *Manager) Install(ctx context.Context, tool catalog.Tool, scopeOverride 
 
 // Update updates one installed catalog tool using its configured method and stored scope.
 func (m *Manager) Update(ctx context.Context, tool catalog.Tool, scopeOverride string) error {
-	data, err := m.loadData()
+	data, err := m.Store.Load()
 	if err != nil {
 		return err
 	}
@@ -537,7 +524,7 @@ func (m *Manager) Update(ctx context.Context, tool catalog.Tool, scopeOverride s
 
 // Remove removes one installed catalog tool using its configured method and stored scope.
 func (m *Manager) Remove(ctx context.Context, tool catalog.Tool, scopeOverride string) error {
-	data, err := m.loadData()
+	data, err := m.Store.Load()
 	if err != nil {
 		return err
 	}

@@ -50,12 +50,14 @@ func DefaultPath() string {
 	return filepath.Join(home, ".config", "zencli", ".installed.json")
 }
 
-// Load reads the manifest, preserving all unknown keys. A missing file yields an empty 1.1.0 ledger.
+const schemaVersion = "1.1.0"
+
+// Load reads the manifest, preserving all unknown keys. A missing file yields an empty ledger.
 func (s *Store) Load() (map[string]any, error) {
 	raw, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{
-			"version": "1.1.0",
+			"version": schemaVersion,
 			"tools":   map[string]any{},
 		}, nil
 	}
@@ -91,9 +93,16 @@ func Tools(data map[string]any) map[string]any {
 	return tools
 }
 
-// Record returns a copy of the stored tool record, or nil when absent.
+// Record returns a copy of the stored tool record without mutating data, or nil when absent.
 func Record(data map[string]any, cmd string) map[string]any {
-	raw, ok := Tools(data)[cmd]
+	if data == nil {
+		return nil
+	}
+	tools, ok := data["tools"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := tools[cmd]
 	if !ok {
 		return nil
 	}
@@ -106,6 +115,26 @@ func Record(data map[string]any, cmd string) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// Scopes returns a snapshot map of tool command -> stored scope without exposing raw JSON maps.
+func Scopes(data map[string]any) map[string]string {
+	if data == nil {
+		return nil
+	}
+	tools, ok := data["tools"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	scopes := make(map[string]string, len(tools))
+	for name, raw := range tools {
+		if rec, ok := raw.(map[string]any); ok {
+			if s := StringField(rec, "scope"); s != "" {
+				scopes[name] = s
+			}
+		}
+	}
+	return scopes
 }
 
 // StringField reads a string field from a tool record.
@@ -170,7 +199,7 @@ func (s *Store) Save(data map[string]any) error {
 	if data == nil {
 		return fmt.Errorf("manifest: nil data")
 	}
-	data["version"] = "1.1.0"
+	data["version"] = schemaVersion
 	if _, ok := data["tools"].(map[string]any); !ok {
 		data["tools"] = map[string]any{}
 	}

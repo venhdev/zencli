@@ -199,23 +199,11 @@ func downloadAndReplaceExecutable(ctx context.Context, client *http.Client, asse
 	}
 
 	if platform == "windows" {
-		oldPath := exePath + ".old"
-		_ = os.Remove(oldPath)
-		if _, err := os.Stat(exePath); err == nil {
-			if err := os.Rename(exePath, oldPath); err != nil {
-				return fmt.Errorf("backup running executable %s: %w", exePath, err)
-			}
-			if err := os.Rename(tmpPath, exePath); err != nil {
-				if rbErr := os.Rename(oldPath, exePath); rbErr != nil {
-					return fmt.Errorf("replace executable %s: %w (rollback failed: %v)", exePath, err, rbErr)
-				}
-				return fmt.Errorf("replace executable %s: %w", exePath, err)
-			}
-			cleanup = false
-			return nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("stat executable %s: %w", exePath, err)
+		if err := replaceExecutableWindows(tmpPath, exePath); err != nil {
+			return err
 		}
+		cleanup = false
+		return nil
 	}
 	if err := os.Rename(tmpPath, exePath); err != nil {
 		return fmt.Errorf("replace executable %s: %w", exePath, err)
@@ -224,23 +212,35 @@ func downloadAndReplaceExecutable(ctx context.Context, client *http.Client, asse
 	return nil
 }
 
-func fetchLatestReleaseTag(ctx context.Context, client *http.Client, apiURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-	if err != nil {
-		return "", err
+func replaceExecutableWindows(tmpPath, exePath string) error {
+	oldPath := exePath + ".old"
+	_ = os.Remove(oldPath)
+	_, err := os.Stat(exePath)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			return fmt.Errorf("replace executable %s: %w", exePath, err)
+		}
+		return nil
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("stat executable %s: %w", exePath, err)
+	}
+	if err := os.Rename(exePath, oldPath); err != nil {
+		return fmt.Errorf("backup running executable %s: %w", exePath, err)
+	}
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		if rbErr := os.Rename(oldPath, exePath); rbErr != nil {
+			return fmt.Errorf("replace executable %s: %w (rollback failed: %v)", exePath, err, rbErr)
+		}
+		return fmt.Errorf("replace executable %s: %w", exePath, err)
+	}
+	return nil
+}
+
+func fetchLatestReleaseTag(ctx context.Context, client *http.Client, apiURL string) (string, error) {
+	body, err := fetchBytesWithAccept(ctx, client, apiURL, "application/vnd.github+json", 1<<20)
 	if err != nil {
 		return "", fmt.Errorf("fetch latest release: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fetch latest release: HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", fmt.Errorf("read latest release response: %w", err)
 	}
 	var release githubLatestRelease
 	if err := json.Unmarshal(body, &release); err != nil {
@@ -276,9 +276,16 @@ func fetchExpectedSHA256(ctx context.Context, client *http.Client, checksumURL, 
 }
 
 func fetchBytes(ctx context.Context, client *http.Client, url string, maxBytes int64) ([]byte, error) {
+	return fetchBytesWithAccept(ctx, client, url, "", maxBytes)
+}
+
+func fetchBytesWithAccept(ctx context.Context, client *http.Client, url, accept string, maxBytes int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -382,7 +382,7 @@ _flutter_pick_env() {
 _flutter_args() {
   local -n out="$1"
   local platform="${2:-}"
-  local envfile flavor mode
+  local envfile flavor="" mode
 
   if [[ $platform != web ]]; then
     flavor=$(_flutter_pick_flavor) || return
@@ -558,6 +558,19 @@ _require_pubspec() {
   fi
 }
 
+_flutter_run_logged() {
+  local log_file="$1"
+  shift
+  if [[ -n "$log_file" ]]; then
+    local q_log cmd_str
+    printf -v q_log '%q' "$log_file"
+    cmd_str="$(_format_cmdline "$@") 2>&1 | tee $q_log; return \${PIPESTATUS[0]}"
+    _run_confirm eval "$cmd_str"
+  else
+    _run_confirm "$@"
+  fi
+}
+
 flr() {
   local use_shorebird=0
   local pass_args=()
@@ -591,13 +604,7 @@ flr() {
   log_file=$(_flutter_pick_log_file "flutter-run") || return
 
   cmd=($(_flutter_runner) run -d "$device" "${args[@]}" "${pass_args[@]}")
-  if [[ -n "$log_file" ]]; then
-    local cmd_str
-    cmd_str="$(_format_cmdline "${cmd[@]}") 2>&1 | tee \"$log_file\""
-    _run_confirm eval "$cmd_str"
-  else
-    _run_confirm "${cmd[@]}"
-  fi
+  _flutter_run_logged "$log_file" "${cmd[@]}"
 }
 
 flb() {
@@ -637,13 +644,7 @@ flb() {
   log_file=$(_flutter_pick_log_file "flutter-build-${platform}") || return
 
   cmd=($(_flutter_runner) build "$platform" "${args[@]}")
-  if [[ -n "$log_file" ]]; then
-    local cmd_str
-    cmd_str="$(_format_cmdline "${cmd[@]}") 2>&1 | tee \"$log_file\""
-    _run_confirm eval "$cmd_str"
-  else
-    _run_confirm "${cmd[@]}"
-  fi
+  _flutter_run_logged "$log_file" "${cmd[@]}"
 }
 
 # --- Shorebird helpers ---
@@ -675,73 +676,33 @@ _shorebird_version() {
   ' pubspec.yaml 2>/dev/null
 }
 
-_shorebird_pick_artifact() {
-  local items=("apk" "aab") choice i
+_shorebird_pick_choice() {
+  local header="$1" prompt_label="$2" opt1="$3" opt2="$4" alt2="$5"
+  local choice
 
   _prompt_gap
-  echo "Artifact:" >&2
-  for i in "${!items[@]}"; do
-    if ((i == 0)); then
-      printf '  %d) %s (default)\n' "$((i+1))" "${items[i]}" >&2
-    else
-      printf '  %d) %s\n' "$((i+1))" "${items[i]}" >&2
-    fi
-  done
+  echo "${header}:" >&2
+  printf '  1) %s (default)\n' "$opt1" >&2
+  printf '  2) %s\n' "$opt2" >&2
 
   while true; do
-    read -rp "Select artifact (1-2, Enter=1): " choice || return 1
+    read -rp "Select ${prompt_label} (1-2, Enter=1): " choice || return 1
     choice="${choice:-1}"
-
-    case "$choice" in
-      1|apk|APK)
-        echo "apk"
-        return 0
-        ;;
-      2|aab|AAB|appbundle|APPBUNDLE)
-        echo "aab"
-        return 0
-        ;;
-      *)
-        echo "❌ Invalid artifact: $choice" >&2
-        _prompt_gap
-        ;;
-    esac
+    local lower="${choice,,}"
+    if [[ "$lower" == "1" || "$lower" == "$opt1" ]]; then
+      echo "$opt1"
+      return 0
+    elif [[ "$lower" == "2" || "$lower" == "$opt2" || ( -n "$alt2" && "$lower" == "$alt2" ) ]]; then
+      echo "$opt2"
+      return 0
+    fi
+    echo "❌ Invalid ${prompt_label}: $choice" >&2
+    _prompt_gap
   done
 }
 
-_shorebird_pick_track() {
-  local items=("staging" "stable") choice i
-
-  _prompt_gap
-  echo "Track:" >&2
-  for i in "${!items[@]}"; do
-    if ((i == 0)); then
-      printf '  %d) %s (default)\n' "$((i+1))" "${items[i]}" >&2
-    else
-      printf '  %d) %s\n' "$((i+1))" "${items[i]}" >&2
-    fi
-  done
-
-  while true; do
-    read -rp "Select track (1-2, Enter=1): " choice || return 1
-    choice="${choice:-1}"
-
-    case "$choice" in
-      1|staging|STAGING)
-        echo "staging"
-        return 0
-        ;;
-      2|stable|STABLE)
-        echo "stable"
-        return 0
-        ;;
-      *)
-        echo "❌ Invalid track: $choice" >&2
-        _prompt_gap
-        ;;
-    esac
-  done
-}
+_shorebird_pick_artifact() { _shorebird_pick_choice "Artifact" "artifact" "apk" "aab" "appbundle"; }
+_shorebird_pick_track() { _shorebird_pick_choice "Track" "track" "staging" "stable" ""; }
 
 _shorebird_dart_args() {
   local -n out="$1"
@@ -822,13 +783,7 @@ _flsb_release() {
   _shorebird_dart_args args "$flavor" || return
   cmd+=(-- "${args[@]}")
 
-  if [[ -n "$log_file" ]]; then
-    local cmd_str
-    cmd_str="$(_format_cmdline "${cmd[@]}") 2>&1 | tee \"$log_file\""
-    _run_confirm eval "$cmd_str"
-  else
-    _run_confirm "${cmd[@]}"
-  fi
+  _flutter_run_logged "$log_file" "${cmd[@]}"
 }
 
 _flsb_patch() {
@@ -868,13 +823,7 @@ _flsb_patch() {
   _shorebird_dart_args args "$flavor" || return
   cmd+=(-- "${args[@]}")
 
-  if [[ -n "$log_file" ]]; then
-    local cmd_str
-    cmd_str="$(_format_cmdline "${cmd[@]}") 2>&1 | tee \"$log_file\""
-    _run_confirm eval "$cmd_str"
-  else
-    _run_confirm "${cmd[@]}"
-  fi
+  _flutter_run_logged "$log_file" "${cmd[@]}"
 }
 
 _flsb_run() {
@@ -890,13 +839,7 @@ _flsb_run() {
   log_file=$(_flutter_pick_log_file "shorebird-run") || return
 
   cmd=(shorebird run -d "$device" "${args[@]}" "$@")
-  if [[ -n "$log_file" ]]; then
-    local cmd_str
-    cmd_str="$(_format_cmdline "${cmd[@]}") 2>&1 | tee \"$log_file\""
-    _run_confirm eval "$cmd_str"
-  else
-    _run_confirm "${cmd[@]}"
-  fi
+  _flutter_run_logged "$log_file" "${cmd[@]}"
 }
 
 _flsb_help() {

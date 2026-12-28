@@ -17,71 +17,78 @@ sysinfo() {
   df -h
 }
 
+_envinfo_probe() {
+  local cmd="$1"
+  local probe_timeout_seconds="${ENVINFO_TIMEOUT_SECONDS:-2}"
+  local has_timeout="${2:-}"
+  if [[ -z "$has_timeout" ]]; then
+    has_timeout=0
+    command -v timeout >/dev/null 2>&1 && has_timeout=1
+  fi
+  local output_file output rc=0 timed_out=0
+  local tmp_dir
+  if declare -F _get_zen_tmp_dir >/dev/null 2>&1; then
+    tmp_dir="$(_get_zen_tmp_dir)"
+  else
+    tmp_dir="${TMPDIR:-/tmp}/zencli"
+    [[ -d "$tmp_dir" ]] || mkdir -p "$tmp_dir" 2>/dev/null || true
+  fi
+  output_file="$(mktemp "${tmp_dir}/envinfo.XXXXXX")" || return 1
+
+  (
+    eval "$cmd"
+  ) >"$output_file" 2>&1 &
+  local probe_pid=$!
+
+  if (( has_timeout )); then
+    timeout --foreground "${probe_timeout_seconds}s" bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 0.05; done' _ "$probe_pid" >/dev/null 2>&1
+    if kill -0 "$probe_pid" 2>/dev/null; then
+      timed_out=1
+    fi
+  else
+    local deadline=$((SECONDS + probe_timeout_seconds))
+    while kill -0 "$probe_pid" 2>/dev/null; do
+      if (( SECONDS >= deadline )); then
+        timed_out=1
+        break
+      fi
+      sleep 0.05
+    done
+  fi
+
+  if (( timed_out )); then
+    kill "$probe_pid" 2>/dev/null
+    sleep 0.1
+    kill -9 "$probe_pid" 2>/dev/null
+    wait "$probe_pid" 2>/dev/null
+    rm -f "$output_file"
+    printf 'timeout (%ss)' "$probe_timeout_seconds"
+    return 124
+  fi
+
+  wait "$probe_pid" 2>/dev/null || rc=$?
+  output="$(cat "$output_file")"
+  rm -f "$output_file"
+
+  if (( rc != 0 )) || [[ -z "${output//[[:space:]]/}" ]]; then
+    printf 'N/A'
+    return 1
+  fi
+
+  printf '%s' "${output%%$'\n'*}"
+}
+
+_envinfo_print() {
+  local label="$1"
+  local cmd="$2"
+  local has_timeout="${3:-0}"
+  printf '%-10s %s\n' "${label}:" "$(_envinfo_probe "$cmd" "$has_timeout")"
+}
+
 envinfo() {
   local probe_timeout_seconds="${ENVINFO_TIMEOUT_SECONDS:-2}"
   local has_timeout=0
   command -v timeout >/dev/null 2>&1 && has_timeout=1
-
-  _envinfo_probe() {
-    local cmd="$1"
-    local output_file output rc=0 timed_out=0
-    local tmp_dir
-    if declare -F _get_zen_tmp_dir >/dev/null 2>&1; then
-      tmp_dir="$(_get_zen_tmp_dir)"
-    else
-      tmp_dir="${TMPDIR:-/tmp}/zencli"
-      [[ -d "$tmp_dir" ]] || mkdir -p "$tmp_dir" 2>/dev/null || true
-    fi
-    output_file="$(mktemp "${tmp_dir}/envinfo.XXXXXX")"
-
-    (
-      eval "$cmd"
-    ) >"$output_file" 2>&1 &
-    local probe_pid=$!
-
-    if (( has_timeout )); then
-      timeout --foreground "${probe_timeout_seconds}s" bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 0.05; done' _ "$probe_pid" >/dev/null 2>&1
-      if kill -0 "$probe_pid" 2>/dev/null; then
-        timed_out=1
-      fi
-    else
-      local deadline=$((SECONDS + probe_timeout_seconds))
-      while kill -0 "$probe_pid" 2>/dev/null; do
-        if (( SECONDS >= deadline )); then
-          timed_out=1
-          break
-        fi
-        sleep 0.05
-      done
-    fi
-
-    if (( timed_out )); then
-      kill "$probe_pid" 2>/dev/null
-      sleep 0.1
-      kill -9 "$probe_pid" 2>/dev/null
-      wait "$probe_pid" 2>/dev/null
-      rm -f "$output_file"
-      printf 'timeout (%ss)' "$probe_timeout_seconds"
-      return 124
-    fi
-
-    wait "$probe_pid" 2>/dev/null || rc=$?
-    output="$(cat "$output_file")"
-    rm -f "$output_file"
-
-    if (( rc != 0 )) || [[ -z "${output//[[:space:]]/}" ]]; then
-      printf 'N/A'
-      return 1
-    fi
-
-    printf '%s' "${output%%$'\n'*}"
-  }
-
-  _envinfo_print() {
-    local label="$1"
-    local cmd="$2"
-    printf '%-10s %s\n' "${label}:" "$(_envinfo_probe "$cmd")"
-  }
 
   echo "=== System ==="
   _envinfo_print "OS" "uname -s"

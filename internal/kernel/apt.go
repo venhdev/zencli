@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/venhdev/zencli/internal/catalog"
-	"github.com/venhdev/zencli/internal/manifest"
 )
 
 func (m *Manager) ensureAptIndex(ctx context.Context) error {
@@ -39,11 +38,7 @@ func (m *Manager) installApt(ctx context.Context, tool catalog.Tool) error {
 	if err := m.runPrivStream(ctx, "apt", "install", "-y", pkg); err != nil {
 		return fmt.Errorf("apt install failed for %s: %w", tool.Cmd, err)
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, "system")
+	return m.verifyAndRecord(ctx, tool, "system")
 }
 
 func (m *Manager) updateApt(ctx context.Context, tool catalog.Tool) error {
@@ -58,11 +53,7 @@ func (m *Manager) updateApt(ctx context.Context, tool catalog.Tool) error {
 	if err := m.runPrivStream(ctx, "apt", "install", "--only-upgrade", "-y", pkg); err != nil {
 		return fmt.Errorf("apt upgrade failed for %s: %w", tool.Cmd, err)
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, "system")
+	return m.verifyAndRecord(ctx, tool, "system")
 }
 
 func (m *Manager) removeApt(ctx context.Context, tool catalog.Tool) error {
@@ -74,10 +65,5 @@ func (m *Manager) removeApt(ctx context.Context, tool catalog.Tool) error {
 	if err := m.runPrivStream(ctx, "apt", "remove", "-y", pkg); err != nil {
 		return fmt.Errorf("apt remove failed for %s: %w", tool.Cmd, err)
 	}
-	data, err := m.loadData()
-	if err != nil {
-		return err
-	}
-	manifest.Remove(data, tool.Cmd)
-	return m.saveData(data)
+	return m.removeManifestEntry(tool.Cmd)
 }

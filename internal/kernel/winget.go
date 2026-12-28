@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/venhdev/zencli/internal/catalog"
-	"github.com/venhdev/zencli/internal/manifest"
 )
 
 func wingetPackage(tool catalog.Tool) (string, error) {
@@ -42,42 +41,53 @@ func (m *Manager) runCapture(ctx context.Context, name string, args ...string) (
 	return out, err
 }
 
-func wingetNoUpdate(out string) bool {
+func containsAnyFold(out string, markers []string) bool {
 	lower := strings.ToLower(out)
-	for _, marker := range []string{
+	for _, marker := range markers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	wingetNoUpdateMarkers = []string{
 		"no applicable update",
 		"no newer package",
 		"already installed",
 		"no upgrade found",
 		"no applicable upgrade",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
 	}
-	return false
-}
-
-func wingetNotInstalled(out string) bool {
-	lower := strings.ToLower(out)
-	for _, marker := range []string{
+	wingetNotInstalledMarkers = []string{
 		"no installed package",
 		"not installed",
 		"no package found",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
 	}
-	return false
+)
+
+func wingetIndicatesAlreadyCurrent(out string) bool {
+	return containsAnyFold(out, wingetNoUpdateMarkers)
+}
+
+func wingetIndicatesAbsent(out string) bool {
+	return containsAnyFold(out, wingetNotInstalledMarkers)
+}
+
+func (m *Manager) prepareWinget(tool catalog.Tool, scope string) (string, error) {
+	pkg, err := wingetPackage(tool)
+	if err != nil {
+		return "", err
+	}
+	if err := m.checkWingetAdmin(scope); err != nil {
+		return "", err
+	}
+	return pkg, nil
 }
 
 func (m *Manager) installWinget(ctx context.Context, tool catalog.Tool, scope string) error {
-	pkg, err := wingetPackage(tool)
+	pkg, err := m.prepareWinget(tool, scope)
 	if err != nil {
-		return err
-	}
-	if err := m.checkWingetAdmin(scope); err != nil {
 		return err
 	}
 	m.printf("==> Installing %s via winget (%s, scope=%s)...\n", tool.Cmd, pkg, scope)
@@ -85,50 +95,31 @@ func (m *Manager) installWinget(ctx context.Context, tool catalog.Tool, scope st
 	if err != nil {
 		return fmt.Errorf("winget install failed for %s: %w", tool.Cmd, err)
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, scope)
+	return m.verifyAndRecord(ctx, tool, scope)
 }
 
 func (m *Manager) updateWinget(ctx context.Context, tool catalog.Tool, scope string) error {
-	pkg, err := wingetPackage(tool)
+	pkg, err := m.prepareWinget(tool, scope)
 	if err != nil {
-		return err
-	}
-	if err := m.checkWingetAdmin(scope); err != nil {
 		return err
 	}
 	m.printf("==> Upgrading %s via winget (%s, scope=%s)...\n", tool.Cmd, pkg, scope)
 	out, err := m.runCapture(ctx, "winget", "upgrade", "--id", pkg, "--exact", "--scope", wingetScopeArg(scope), "--accept-source-agreements", "--accept-package-agreements")
-	if err != nil && !wingetNoUpdate(out) {
+	if err != nil && !wingetIndicatesAlreadyCurrent(out) {
 		return fmt.Errorf("winget upgrade failed for %s: %w", tool.Cmd, err)
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, scope)
+	return m.verifyAndRecord(ctx, tool, scope)
 }
 
 func (m *Manager) removeWinget(ctx context.Context, tool catalog.Tool, scope string) error {
-	pkg, err := wingetPackage(tool)
+	pkg, err := m.prepareWinget(tool, scope)
 	if err != nil {
-		return err
-	}
-	if err := m.checkWingetAdmin(scope); err != nil {
 		return err
 	}
 	m.printf("==> Removing %s via winget (%s, scope=%s)...\n", tool.Cmd, pkg, scope)
 	out, err := m.runCapture(ctx, "winget", "uninstall", "--id", pkg, "--exact", "--scope", wingetScopeArg(scope))
-	if err != nil && !wingetNotInstalled(out) {
+	if err != nil && !wingetIndicatesAbsent(out) {
 		return fmt.Errorf("winget uninstall failed for %s: %w", tool.Cmd, err)
 	}
-	data, err := m.loadData()
-	if err != nil {
-		return err
-	}
-	manifest.Remove(data, tool.Cmd)
-	return m.saveData(data)
+	return m.removeManifestEntry(tool.Cmd)
 }

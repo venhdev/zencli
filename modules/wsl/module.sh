@@ -7,38 +7,22 @@ _CLIP="$_WIN/System32/clip.exe"
 _EXPLORER="$_WIN/explorer.exe"
 _POWERSHELL="$_WIN/System32/WindowsPowerShell/v1.0/powershell.exe"
 
-clip() {
-  if [[ -x "$_CLIP" ]]; then
-    "$_CLIP" "$@"
-  elif command -v clip.exe &>/dev/null; then
-    clip.exe "$@"
+_win_exec() {
+  local abs_path="$1" exe_name="$2"
+  shift 2
+  if [[ -x "$abs_path" ]]; then
+    "$abs_path" "$@"
+  elif command -v "$exe_name" &>/dev/null; then
+    "$exe_name" "$@"
   else
-    echo "❌ clip.exe not found at $_CLIP" >&2
+    echo "❌ $exe_name not found at $abs_path" >&2
     return 1
   fi
 }
 
-explorer() {
-  if [[ -x "$_EXPLORER" ]]; then
-    "$_EXPLORER" "$@"
-  elif command -v explorer.exe &>/dev/null; then
-    explorer.exe "$@"
-  else
-    echo "❌ explorer.exe not found at $_EXPLORER" >&2
-    return 1
-  fi
-}
-
-powershell() {
-  if [[ -x "$_POWERSHELL" ]]; then
-    "$_POWERSHELL" "$@"
-  elif command -v powershell.exe &>/dev/null; then
-    powershell.exe "$@"
-  else
-    echo "❌ powershell.exe not found at $_POWERSHELL" >&2
-    return 1
-  fi
-}
+clip() { _win_exec "$_CLIP" clip.exe "$@"; }
+explorer() { _win_exec "$_EXPLORER" explorer.exe "$@"; }
+powershell() { _win_exec "$_POWERSHELL" powershell.exe "$@"; }
 
 winpath() {
   wslpath -w "${1:-$PWD}"
@@ -123,7 +107,7 @@ unalias sleepin 2>/dev/null || true
 unalias winsleep 2>/dev/null || true
 sleepin() {
   local minutes="${1:-30}"
-  if ! [[ "$minutes" =~ ^[0-9]+$ ]] || (( minutes < 0 )); then
+  if ! [[ "$minutes" =~ ^[0-9]+$ ]]; then
     echo "Usage: sleepin [minutes] (default: 30)" >&2
     return 1
   fi

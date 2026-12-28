@@ -1,4 +1,4 @@
-# Dotfiles Windows PowerShell Installer
+﻿# Dotfiles Windows PowerShell Installer
 # Usage:
 #   irm https://raw.githubusercontent.com/venhdev/zencli/main/install.ps1 | iex
 
@@ -7,6 +7,8 @@ param(
     [string]$RepoUrl = "https://github.com/venhdev/zencli.git",
     [string]$TargetDir = "$env:USERPROFILE\.config\zencli"
 )
+
+$ErrorActionPreference = "Stop"
 
 $legacyZenDir = "$env:USERPROFILE\.config\zen"
 $legacyDotfilesDir = "$env:USERPROFILE\.config\dotfiles"
@@ -17,8 +19,6 @@ foreach ($leg in @($legacyZenDir, $legacyDotfilesDir)) {
         git -C $TargetDir remote set-url origin $RepoUrl 2>$null
     }
 }
-
-$ErrorActionPreference = "Stop"
 
 function Install-ZenCLIBinary {
     if ($env:ZENCLI_BIN -and (Test-Path -LiteralPath $env:ZENCLI_BIN -PathType Leaf)) {
@@ -205,15 +205,11 @@ $manifestJson = $manifestData | ConvertTo-Json -Depth 10
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $tmpManifest = "$manifestFile.tmp"
 [System.IO.File]::WriteAllText($tmpManifest, $manifestJson, $utf8NoBom)
-if (Test-Path -LiteralPath $manifestFile) {
-    try {
-        Move-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
-    } catch {
-        Copy-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
-        Remove-Item -LiteralPath $tmpManifest -Force -ErrorAction SilentlyContinue
-    }
-} else {
+try {
     Move-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
+} catch {
+    Copy-Item -LiteralPath $tmpManifest -Destination $manifestFile -Force -ErrorAction Stop
+    Remove-Item -LiteralPath $tmpManifest -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host @"

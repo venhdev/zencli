@@ -1,11 +1,19 @@
 # General shell helpers
 
 portss() {
-  ss -tulpn | grep "$1" | column -t
+  if [[ -z "${1:-}" ]]; then
+    ss -tulpn | column -t
+    return
+  fi
+  ss -tulpn | grep -F -- "$1" | column -t
 }
 
 sudoportss() {
-  sudo ss -tulpn | grep "$1" | column -t
+  if [[ -z "${1:-}" ]]; then
+    sudo ss -tulpn | column -t
+    return
+  fi
+  sudo ss -tulpn | grep -F -- "$1" | column -t
 }
 
 # Graceful port termination (SIGTERM -> verify -> SIGKILL) with ss/lsof fallback
@@ -139,9 +147,8 @@ lsfunc() {
   if (($# == 0)); then
     echo "Available functions:"
     declare -F |
-      awk '{print $3}' |
+      awk '$3 !~ /^_/ {print $3}' |
       sort |
-      grep -v '^_' |
       awk '{printf "%2d. %s\n", NR, $0}'
     return
   fi

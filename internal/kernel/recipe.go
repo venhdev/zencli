@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/venhdev/zencli/internal/catalog"
-	"github.com/venhdev/zencli/internal/manifest"
 )
 
 // Recipe implements multi-step system tool lifecycle operations.
@@ -73,11 +72,7 @@ func (m *Manager) installRecipe(ctx context.Context, tool catalog.Tool) error {
 	}); err != nil {
 		return err
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, "system")
+	return m.verifyAndRecord(ctx, tool, "system")
 }
 
 func (m *Manager) updateRecipe(ctx context.Context, tool catalog.Tool) error {
@@ -86,11 +81,7 @@ func (m *Manager) updateRecipe(ctx context.Context, tool catalog.Tool) error {
 	}); err != nil {
 		return err
 	}
-	probe, err := m.verifyInstalled(ctx, tool)
-	if err != nil {
-		return err
-	}
-	return m.recordInstalled(tool, probe, "system")
+	return m.verifyAndRecord(ctx, tool, "system")
 }
 
 func (m *Manager) removeRecipe(ctx context.Context, tool catalog.Tool) error {
@@ -99,12 +90,7 @@ func (m *Manager) removeRecipe(ctx context.Context, tool catalog.Tool) error {
 	}); err != nil {
 		return err
 	}
-	data, err := m.loadData()
-	if err != nil {
-		return err
-	}
-	manifest.Remove(data, tool.Cmd)
-	return m.saveData(data)
+	return m.removeManifestEntry(tool.Cmd)
 }
 
 func (m *Manager) runRecipeSteps(ctx context.Context, recipeName string, steps []recipeStep) error {

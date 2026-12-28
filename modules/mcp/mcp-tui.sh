@@ -16,11 +16,23 @@ _resolve_root() {
     echo "$dir"
     return 0
   fi
+  if [[ -n "${ZENCLI:-}" && -f "$ZENCLI/core/05-tui-lib.sh" ]]; then
+    echo "$ZENCLI"
+    return 0
+  fi
+  if declare -F _get_zen_root >/dev/null 2>&1; then
+    local zroot
+    zroot="$(_get_zen_root 2>/dev/null || true)"
+    if [[ -n "$zroot" && -f "$zroot/core/05-tui-lib.sh" ]]; then
+      echo "$zroot"
+      return 0
+    fi
+  fi
   if [[ -n "${DOTFILES:-}" && -f "$DOTFILES/core/05-tui-lib.sh" ]]; then
     echo "$DOTFILES"
     return 0
   fi
-  echo "${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles"
+  echo "${XDG_CONFIG_HOME:-$HOME/.config}/zencli"
 }
 
 _DOTFILES_ROOT="$(_resolve_root)"

@@ -456,9 +456,15 @@ type providerOps struct {
 
 var providerRegistry = map[string]providerOps{
 	"apt": {
-		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.installApt(ctx, tool) },
-		update:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.updateApt(ctx, tool) },
-		remove:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.removeApt(ctx, tool) },
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.installApt(ctx, tool)
+		},
+		update: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.updateApt(ctx, tool)
+		},
+		remove: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.removeApt(ctx, tool)
+		},
 	},
 	"winget": {
 		install: func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error {
@@ -472,14 +478,26 @@ var providerRegistry = map[string]providerOps{
 		},
 	},
 	"remote": {
-		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.installRemote(ctx, tool) },
-		update:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.updateRemote(ctx, tool) },
-		remove:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.removeRemote(ctx, tool) },
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.installRemote(ctx, tool)
+		},
+		update: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.updateRemote(ctx, tool)
+		},
+		remove: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.removeRemote(ctx, tool)
+		},
 	},
 	"recipe": {
-		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.installRecipe(ctx, tool) },
-		update:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.updateRecipe(ctx, tool) },
-		remove:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.removeRecipe(ctx, tool) },
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.installRecipe(ctx, tool)
+		},
+		update: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.updateRecipe(ctx, tool)
+		},
+		remove: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error {
+			return m.removeRecipe(ctx, tool)
+		},
 	},
 	"manual": {
 		install: func(m *Manager, _ context.Context, tool catalog.Tool, _ string) error {

@@ -88,43 +88,43 @@ const (
 )
 
 type model struct {
-	opts            Options
-	manager         *kernel.Manager
-	platform        string
-	arch            string
-	width           int
-	height          int
-	rows            []row
-	cursor          int
-	scrollOffset    int
-	screen          screen
-	actionCur       int
-	action          action
-	scopeCur        int
-	scope           string
-	fromScope       bool
-	statusKind      statusKind
-	statusMsg       string
-	execFn          func([]string) tea.Cmd
-	streamFn        func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
-	sudoCheckFn     func() bool
-	sudoPreflightFn func(act action, tool string, args []string) tea.Cmd
-	logRunID        uint64
-	logAction       action
-	logTool         string
-	logBuf          logBuffer
-	logScroll       int
-	logFollow       bool
-	logRunning      bool
-	logErr          error
-	logStart        time.Time
-	logElapsed      time.Duration
-	logSpinnerIdx   int
-	logCancel       context.CancelFunc
-	rowsVer         uint64
-	cachedRowsVer   uint64
-	cachedBudgetW   int
-	cachedTier      layoutTier
+	opts             Options
+	manager          *kernel.Manager
+	platform         string
+	arch             string
+	width            int
+	height           int
+	rows             []row
+	cursor           int
+	scrollOffset     int
+	screen           screen
+	actionCur        int
+	action           action
+	scopeCur         int
+	scope            string
+	fromScope        bool
+	statusKind       statusKind
+	statusMsg        string
+	execFn           func([]string) tea.Cmd
+	streamFn         func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
+	sudoCheckFn      func() bool
+	sudoPreflightFn  func(act action, tool string, args []string) tea.Cmd
+	logRunID         uint64
+	logAction        action
+	logTool          string
+	logBuf           logBuffer
+	logScroll        int
+	logFollow        bool
+	logRunning       bool
+	logErr           error
+	logStart         time.Time
+	logElapsed       time.Duration
+	logSpinnerIdx    int
+	logCancel        context.CancelFunc
+	rowsVer          uint64
+	cachedRowsVer    uint64
+	cachedBudgetW    int
+	cachedTier       layoutTier
 	cachedLeftInner  int
 	cachedRightInner int
 	cachedValid      bool

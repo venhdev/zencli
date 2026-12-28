@@ -33,6 +33,14 @@ func TestMatchAndList(t *testing.T) {
 		t.Fatalf("match nope rc=%d", rc)
 	}
 	out.Reset()
+	if rc := run([]string{"--catalog", cat, "--manifest", filepath.Join(t.TempDir(), "m.json"), "match", "ripgrep", "nope", "git"}, &out, &errOut); rc != 0 || out.String() != "ripgrep\trg\ngit\tgit\n" {
+		t.Fatalf("batch match rc=%d out=%q err=%q", rc, out.String(), errOut.String())
+	}
+	out.Reset()
+	if rc := run([]string{"--catalog", cat, "--manifest", filepath.Join(t.TempDir(), "m.json"), "match", "nope1", "nope2"}, &out, &errOut); rc != 1 {
+		t.Fatalf("batch match all-miss rc=%d out=%q", rc, out.String())
+	}
+	out.Reset()
 	if rc := run([]string{"--catalog", cat, "--manifest", filepath.Join(t.TempDir(), "m.json"), "list"}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "git") || !strings.Contains(out.String(), "rg") {
 		t.Fatalf("list rc=%d out=%q err=%q", rc, out.String(), errOut.String())
 	}

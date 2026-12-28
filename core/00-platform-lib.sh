@@ -397,6 +397,10 @@ _get_zen_root() {
     echo "$DOTFILES_DIR"
     return
   fi
+  if [[ -n "${_ZENCLI_ROOT_CACHE:-}" && -d "$_ZENCLI_ROOT_CACHE" && -f "$_ZENCLI_ROOT_CACHE/install.sh" ]]; then
+    echo "$_ZENCLI_ROOT_CACHE"
+    return
+  fi
   local self_dir
   if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
     local src_dir
@@ -404,7 +408,8 @@ _get_zen_root() {
     if [[ -n "$src_dir" && -d "$src_dir" ]]; then
       self_dir="$(cd "$src_dir" 2>/dev/null && pwd 2>/dev/null || true)"
       if [[ -n "$self_dir" && -d "$self_dir/.." && -f "$self_dir/../install.sh" ]]; then
-        (cd "$self_dir/.." 2>/dev/null && pwd 2>/dev/null)
+        _ZENCLI_ROOT_CACHE="$(cd "$self_dir/.." 2>/dev/null && pwd 2>/dev/null)"
+        echo "$_ZENCLI_ROOT_CACHE"
         return
       fi
     fi
@@ -974,13 +979,14 @@ _zen_go_match_bin() {
 }
 
 _zen_partition_args() {
-  # Sets _ZEN_GO_OPTS, _ZEN_MANAGED, _ZEN_UNMANAGED globals.
+  # Sets _ZEN_GO_OPTS, _ZEN_MANAGED, _ZEN_UNMANAGED globals using a single batch match call.
   local bin="$1"
   shift
   _ZEN_GO_OPTS=()
   _ZEN_MANAGED=()
   _ZEN_UNMANAGED=()
   local arg
+  local -a _positional=()
   while [[ $# -gt 0 ]]; do
     arg="$1"
     case "$arg" in
@@ -1000,14 +1006,35 @@ _zen_partition_args() {
         shift
         ;;
       *)
-        if _zen_go_match_bin "$bin" "$arg"; then
-          _ZEN_MANAGED+=("$arg")
-        else
-          _ZEN_UNMANAGED+=("$arg")
-        fi
+        _positional+=("$arg")
         shift
         ;;
     esac
+  done
+  if (( ${#_positional[@]} == 0 )); then
+    return 0
+  fi
+  if (( ${#_positional[@]} == 1 )); then
+    if _zen_go_match_bin "$bin" "${_positional[0]}"; then
+      _ZEN_MANAGED+=("${_positional[0]}")
+    else
+      _ZEN_UNMANAGED+=("${_positional[0]}")
+    fi
+    return 0
+  fi
+  local catalog
+  catalog="${ZENCLI_TOOLS_CATALOG:-$(_get_dotfiles_root)/scripts/tools.catalog}"
+  local -A _matched=()
+  local _m_arg _m_id
+  while IFS=$'\t' read -r _m_arg _m_id; do
+    [[ -n "$_m_arg" ]] && _matched[$_m_arg]=1
+  done < <(ZENCLI_TOOLS_CATALOG="$catalog" "$bin" match "${_positional[@]}" 2>/dev/null || true)
+  for arg in "${_positional[@]}"; do
+    if [[ -n "$arg" && -n ${_matched[$arg]+x} ]]; then
+      _ZEN_MANAGED+=("$arg")
+    else
+      _ZEN_UNMANAGED+=("$arg")
+    fi
   done
   return 0
 }

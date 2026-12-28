@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	maxLogLines     = 500
-	logTickInterval = 120 * time.Millisecond
+	maxLogLines      = 500
+	maxLogLineBytes  = 4096
+	maxCoalesceBytes = 64 * 1024
+	logTickInterval  = 120 * time.Millisecond
 )
 
 var (
@@ -59,14 +61,42 @@ type sudoAuthDoneMsg struct {
 // carriage-return overwrite handling for progress bars (apt, curl, etc.).
 type logBuffer struct {
 	lines     []string
+	tail      strings.Builder
+	hasTail   bool
 	pendingCR bool
 	escTail   string
 }
 
 func (b *logBuffer) reset() {
 	b.lines = nil
+	b.tail.Reset()
+	b.hasTail = false
 	b.pendingCR = false
 	b.escTail = ""
+}
+
+func (b *logBuffer) flushTail() {
+	if !b.hasTail {
+		return
+	}
+	if len(b.lines) == 0 {
+		b.lines = append(b.lines, b.tail.String())
+	} else {
+		b.lines[len(b.lines)-1] = b.tail.String()
+	}
+	b.tail.Reset()
+	b.hasTail = false
+}
+
+func (b *logBuffer) ensureActiveLine() {
+	if len(b.lines) == 0 {
+		b.lines = append(b.lines, "")
+	}
+	if !b.hasTail {
+		b.tail.Reset()
+		b.tail.WriteString(b.lines[len(b.lines)-1])
+		b.hasTail = true
+	}
 }
 
 func splitIncompleteEscape(s string) (complete, tail string) {
@@ -120,6 +150,7 @@ func (b *logBuffer) appendChunk(raw string) {
 			b.pendingCR = true
 		case '\n':
 			b.pendingCR = false
+			b.flushTail()
 			if len(b.lines) == 0 {
 				b.lines = append(b.lines, "")
 			}
@@ -129,16 +160,29 @@ func (b *logBuffer) appendChunk(raw string) {
 				b.lines = append(b.lines, "")
 			} else if b.pendingCR {
 				b.lines[len(b.lines)-1] = ""
+				b.tail.Reset()
+				b.hasTail = true
 				b.pendingCR = false
 			}
+			b.ensureActiveLine()
 			j := i
 			for j < len(clean) && clean[j] != '\r' && clean[j] != '\n' {
 				j++
 			}
-			b.lines[len(b.lines)-1] += clean[i:j]
+			if rem := maxLogLineBytes - b.tail.Len(); rem > 0 {
+				chunk := clean[i:j]
+				if len(chunk) > rem {
+					for rem > 0 && !utf8.RuneStart(chunk[rem]) {
+						rem--
+					}
+					chunk = chunk[:rem]
+				}
+				b.tail.WriteString(chunk)
+			}
 			i = j - 1
 		}
 	}
+	b.flushTail()
 
 	limit := maxLogLines
 	if len(b.lines) > 1 && b.lines[len(b.lines)-1] == "" {
@@ -146,9 +190,17 @@ func (b *logBuffer) appendChunk(raw string) {
 	}
 	if len(b.lines) > limit {
 		drop := len(b.lines) - limit
-		trimmed := make([]string, limit)
-		copy(trimmed, b.lines[drop:])
-		b.lines = trimmed
+		if cap(b.lines) > 2*limit {
+			trimmed := make([]string, limit)
+			copy(trimmed, b.lines[drop:])
+			b.lines = trimmed
+		} else {
+			n := copy(b.lines, b.lines[drop:])
+			for i := n; i < len(b.lines); i++ {
+				b.lines[i] = ""
+			}
+			b.lines = b.lines[:n]
+		}
 	}
 }
 
@@ -292,9 +344,24 @@ func readNextStreamEvent(id uint64, act action, tool string, startTime time.Time
 	return func() tea.Msg {
 		text, ok := <-chunks
 		if ok {
+			// Coalesce any chunks already queued in the channel into one frame.
+			var b strings.Builder
+			b.WriteString(text)
+		drain:
+			for b.Len() < maxCoalesceBytes {
+				select {
+				case more, moreOK := <-chunks:
+					if !moreOK {
+						break drain
+					}
+					b.WriteString(more)
+				default:
+					break drain
+				}
+			}
 			return logChunkMsg{
 				id:        id,
-				text:      text,
+				text:      b.String(),
 				act:       act,
 				tool:      tool,
 				startTime: startTime,

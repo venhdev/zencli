@@ -46,8 +46,10 @@ conf() {
   if [[ -z $k ]]; then
     local lines=()
 
+    local _line
     for x in "${!m[@]}"; do
-      lines+=("$(printf '%-10s %s' "$x" "${m[$x]}")")
+      printf -v _line '%-10s %s' "$x" "${m[$x]}"
+      lines+=("$_line")
     done
 
     mapfile -t lines < <(printf '%s\n' "${lines[@]}" | sort)

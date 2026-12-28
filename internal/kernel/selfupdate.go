@@ -2,7 +2,9 @@ package kernel
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -134,19 +136,91 @@ func SelfUpdate(ctx context.Context, opts SelfUpdateOptions) error {
 	if err != nil {
 		return err
 	}
-	binaryData, err := fetchBytes(ctx, opts.HTTPClient, assetURL, maxReleaseAssetBytes)
-	if err != nil {
-		return err
-	}
-
-	if err := verifySHA256Bytes(binaryData, expectedHash); err != nil {
-		return fmt.Errorf("sha256 mismatch for %s: %w", assetName, err)
-	}
-
-	if err := atomicReplaceExecutable(exePath, binaryData, opts.Platform); err != nil {
+	if err := downloadAndReplaceExecutable(ctx, opts.HTTPClient, assetURL, exePath, assetName, expectedHash, maxReleaseAssetBytes, opts.Platform); err != nil {
 		return err
 	}
 	fmt.Fprintf(opts.Out, "Updated zencli: %s -> %s (%s)\n", current, latestTag, exePath)
+	return nil
+}
+
+func downloadAndReplaceExecutable(ctx context.Context, client *http.Client, assetURL, exePath, assetName, expectedHash string, maxBytes int64, platform string) error {
+	dir := filepath.Dir(exePath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create executable directory %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".zencli-update-*")
+	if err != nil {
+		return fmt.Errorf("create temp executable in %s: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("download %s: %w", assetURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = tmp.Close()
+		return fmt.Errorf("download %s: HTTP %d", assetURL, resp.StatusCode)
+	}
+
+	h := sha256.New()
+	n, err := io.Copy(tmp, io.TeeReader(io.LimitReader(resp.Body, maxBytes+1), h))
+	if err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp executable: %w", err)
+	}
+	if n > maxBytes {
+		_ = tmp.Close()
+		return fmt.Errorf("download %s exceeded maximum allowed size (%d bytes)", assetURL, maxBytes)
+	}
+	if err := compareSHA256(h.Sum(nil), expectedHash); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sha256 mismatch for %s: %w", assetName, err)
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp executable: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp executable: %w", err)
+	}
+
+	if platform == "windows" {
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
+		if _, err := os.Stat(exePath); err == nil {
+			if err := os.Rename(exePath, oldPath); err != nil {
+				return fmt.Errorf("backup running executable %s: %w", exePath, err)
+			}
+			if err := os.Rename(tmpPath, exePath); err != nil {
+				if rbErr := os.Rename(oldPath, exePath); rbErr != nil {
+					return fmt.Errorf("replace executable %s: %w (rollback failed: %v)", exePath, err, rbErr)
+				}
+				return fmt.Errorf("replace executable %s: %w", exePath, err)
+			}
+			cleanup = false
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat executable %s: %w", exePath, err)
+		}
+	}
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		return fmt.Errorf("replace executable %s: %w", exePath, err)
+	}
+	cleanup = false
 	return nil
 }
 
@@ -223,55 +297,4 @@ func fetchBytes(ctx context.Context, client *http.Client, url string, maxBytes i
 		return nil, fmt.Errorf("download %s exceeded maximum allowed size (%d bytes)", url, maxBytes)
 	}
 	return data, nil
-}
-
-func atomicReplaceExecutable(exePath string, data []byte, platform string) error {
-	dir := filepath.Dir(exePath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create executable directory %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, ".zencli-update-*")
-	if err != nil {
-		return fmt.Errorf("create temp executable in %s: %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp executable: %w", err)
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp executable: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp executable: %w", err)
-	}
-
-	if platform == "windows" {
-		oldPath := exePath + ".old"
-		_ = os.Remove(oldPath)
-		if _, err := os.Stat(exePath); err == nil {
-			if err := os.Rename(exePath, oldPath); err != nil {
-				return fmt.Errorf("backup running executable %s: %w", exePath, err)
-			}
-			if err := os.Rename(tmpPath, exePath); err != nil {
-				_ = os.Rename(oldPath, exePath)
-				return fmt.Errorf("replace executable %s: %w", exePath, err)
-			}
-			cleanup = false
-			return nil
-		}
-	}
-
-	if err := os.Rename(tmpPath, exePath); err != nil {
-		return fmt.Errorf("replace executable %s: %w", exePath, err)
-	}
-	cleanup = false
-	return nil
 }

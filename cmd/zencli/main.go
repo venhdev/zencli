@@ -92,7 +92,7 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: zencli [--catalog PATH] [--manifest PATH] <command> [args...]
 
 Commands:
-  match <name>                     Exit 0 when a catalog tool matches this platform
+  match <name>...                  Exit 0 when at least one catalog tool matches this platform
   list                             List managed tools and local state
   check [--all] [tool...]          Local inventory check (no network)
   install [--all] [--scope user|system] [tool...]
@@ -215,12 +215,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	switch command {
 	case "match":
-		if len(commandArgs) != 1 {
-			fmt.Fprintln(stderr, "Error: match requires exactly one name")
+		if len(commandArgs) == 0 {
+			fmt.Fprintln(stderr, "Error: match requires at least one name")
 			return 2
 		}
-		if tool, ok := cat.Match(env.Platform, commandArgs[0]); ok {
-			fmt.Fprintln(stdout, tool.ID)
+		if len(commandArgs) == 1 {
+			if tool, ok := cat.Match(env.Platform, commandArgs[0]); ok {
+				fmt.Fprintln(stdout, tool.ID)
+				return 0
+			}
+			return 1
+		}
+		matched := false
+		for _, arg := range commandArgs {
+			if tool, ok := cat.Match(env.Platform, arg); ok {
+				fmt.Fprintf(stdout, "%s\t%s\n", arg, tool.ID)
+				matched = true
+			}
+		}
+		if matched {
 			return 0
 		}
 		return 1
@@ -283,8 +296,8 @@ func printProbeLine(out io.Writer, probe kernel.ProbeResult) {
 }
 
 func runList(ctx context.Context, manager *kernel.Manager, platform string, out io.Writer) int {
-	for _, tool := range manager.Catalog.ForPlatform(platform) {
-		printProbeLine(out, manager.Probe(ctx, tool))
+	for _, probe := range manager.ProbeAll(ctx, manager.Catalog.ForPlatform(platform)) {
+		printProbeLine(out, probe)
 	}
 	return 0
 }
@@ -302,8 +315,7 @@ func runCheck(ctx context.Context, manager *kernel.Manager, platform string, all
 		tools = selected
 	}
 	rc := 0
-	for _, tool := range tools {
-		probe := manager.Probe(ctx, tool)
+	for _, probe := range manager.ProbeAll(ctx, tools) {
 		printProbeLine(out, probe)
 		if probe.Error != "" {
 			fmt.Fprintf(out, "  error: %s\n", probe.Error)
@@ -329,9 +341,10 @@ func runAction(ctx context.Context, action string, manager *kernel.Manager, plat
 		}
 		tools = selected
 	}
+	probes := manager.ProbeAll(ctx, tools)
 	rc := 0
-	for _, tool := range tools {
-		probe := manager.Probe(ctx, tool)
+	for i, tool := range tools {
+		probe := probes[i]
 		switch action {
 		case "install":
 			if !tool.IsManual() && probe.Installed {

@@ -15,12 +15,19 @@ _cmdlog_file() {
 
 _cmdlog_parse_records() {
   local file="$1"
+  local max_lines="${2:-0}"
   [[ -f $file ]] || return 0
 
-  if command -v tac >/dev/null 2>&1; then
-    tac "$file"
+  if (( max_lines > 0 )); then
+    tail -n "$max_lines" "$file"
   else
-    awk '{a[i++]=$0} END {for (j=i-1; j>=0; j--) print a[j]}' "$file"
+    cat "$file"
+  fi | if command -v tac >/dev/null 2>&1; then
+    tac
+  elif tail -r /dev/null >/dev/null 2>&1; then
+    tail -r
+  else
+    awk '{a[i++]=$0} END {for (j=i-1; j>=0; j--) print a[j]}'
   fi | while IFS= read -r line || [[ -n $line ]]; do
     if [[ $line =~ ^\[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\](.*)$ ]]; then
       local ts="${BASH_REMATCH[1]}"
@@ -185,7 +192,7 @@ _cmdlog_list() {
   ((limit <= 0)) && limit=10
 
   local entries=()
-  local seen_cmds=$'\n'
+  local -A seen_cmds=()
   local ts status dur cwd cmd
   local current_pwd="${PWD:-$HOME}"
 
@@ -204,11 +211,12 @@ _cmdlog_list() {
       fi
     fi
 
-    # Deduplication: keep only the latest occurrence
-    if [[ $seen_cmds == *$'\n'"$cmd"$'\n'* ]]; then
+    # Deduplication: keep only the latest occurrence (O(1) hash lookup)
+    [[ -n $cmd ]] || continue
+    if [[ -n ${seen_cmds[$cmd]+x} ]]; then
       continue
     fi
-    seen_cmds+="$cmd"$'\n'
+    seen_cmds[$cmd]=1
 
     entries+=("$ts"$'\t'"$status"$'\t'"$dur"$'\t'"$cwd"$'\t'"$cmd")
     ((${#entries[@]} >= limit)) && break
@@ -553,7 +561,7 @@ _cmdlog_collect_entries() {
   local limit="$4"
   local -n _out_entries="$5"
 
-  local seen_cmds=$'\n'
+  local -A seen_cmds=()
   local ts status dur cwd cmd
   local current_pwd="${PWD:-$HOME}"
 
@@ -573,11 +581,12 @@ _cmdlog_collect_entries() {
       fi
     fi
 
-    # Deduplication: keep only the latest occurrence
-    if [[ $seen_cmds == *$'\n'"$cmd"$'\n'* ]]; then
+    # Deduplication: keep only the latest occurrence (O(1) hash lookup)
+    [[ -n $cmd ]] || continue
+    if [[ -n ${seen_cmds[$cmd]+x} ]]; then
       continue
     fi
-    seen_cmds+="$cmd"$'\n'
+    seen_cmds[$cmd]=1
 
     _out_entries+=("$ts"$'\t'"$status"$'\t'"$dur"$'\t'"$cwd"$'\t'"$cmd")
     ((${#_out_entries[@]} >= limit)) && break

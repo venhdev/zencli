@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/venhdev/zencli/internal/catalog"
@@ -270,6 +271,20 @@ func (m *Manager) Probe(ctx context.Context, tool catalog.Tool) ProbeResult {
 	if path == "" {
 		return res
 	}
+	var scopes map[string]string
+	if data, err := m.Store.Load(); err == nil {
+		if stored := manifest.StringField(manifest.Record(data, tool.Cmd), "scope"); stored != "" {
+			scopes = map[string]string{tool.Cmd: stored}
+		}
+	}
+	return m.probeResolved(ctx, tool, path, scopes)
+}
+
+func (m *Manager) probeResolved(ctx context.Context, tool catalog.Tool, path string, scopes map[string]string) ProbeResult {
+	res := ProbeResult{Tool: tool, Scope: tool.Scope}
+	if path == "" {
+		return res
+	}
 	res.Installed = true
 	res.Path = path
 	ver, err := m.version(ctx, tool, path)
@@ -278,12 +293,69 @@ func (m *Manager) Probe(ctx context.Context, tool catalog.Tool) ProbeResult {
 	} else {
 		res.Version = ver
 	}
-	if data, err := m.Store.Load(); err == nil {
-		if stored := manifest.StringField(manifest.Record(data, tool.Cmd), "scope"); stored != "" {
-			res.Scope = stored
-		}
+	if stored := scopes[tool.Cmd]; stored != "" {
+		res.Scope = stored
 	}
 	return res
+}
+
+// ProbeAll inspects multiple tools concurrently (bounded) using a single manifest snapshot.
+func (m *Manager) ProbeAll(ctx context.Context, tools []catalog.Tool) []ProbeResult {
+	return m.ProbeAllWithTimeout(ctx, tools, 0)
+}
+
+// ProbeAllWithTimeout inspects multiple tools concurrently with an optional per-tool deadline.
+func (m *Manager) ProbeAllWithTimeout(ctx context.Context, tools []catalog.Tool, perToolTimeout time.Duration) []ProbeResult {
+	results := make([]ProbeResult, len(tools))
+	if len(tools) == 0 {
+		return results
+	}
+	var scopes map[string]string
+	if loaded, err := m.Store.Load(); err == nil {
+		if toolsMap, ok := loaded["tools"].(map[string]any); ok {
+			scopes = make(map[string]string, len(toolsMap))
+			for name, raw := range toolsMap {
+				if rec, ok := raw.(map[string]any); ok {
+					if s := manifest.StringField(rec, "scope"); s != "" {
+						scopes[name] = s
+					}
+				}
+			}
+		}
+	}
+	workers := 8
+	if len(tools) < workers {
+		workers = len(tools)
+	}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+dispatch:
+	for i, tool := range tools {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break dispatch
+		}
+		if ctx.Err() != nil {
+			<-sem
+			break dispatch
+		}
+		wg.Add(1)
+		go func(idx int, t catalog.Tool) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			probeCtx := ctx
+			var cancel context.CancelFunc
+			if perToolTimeout > 0 {
+				probeCtx, cancel = context.WithTimeout(ctx, perToolTimeout)
+				defer cancel()
+			}
+			path := m.resolveInstalledPath(t)
+			results[idx] = m.probeResolved(probeCtx, t, path, scopes)
+		}(i, tool)
+	}
+	wg.Wait()
+	return results
 }
 
 func (m *Manager) verifyInstalled(ctx context.Context, tool catalog.Tool) (ProbeResult, error) {

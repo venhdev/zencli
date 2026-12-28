@@ -184,7 +184,7 @@ func (m *Manager) runRemoteScript(ctx context.Context, tool catalog.Tool, artifa
 		if err != nil {
 			return fmt.Errorf("running PowerShell script for %s requires powershell.exe or pwsh: %w", tool.Cmd, err)
 		}
-		if err := m.run(ctx, shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", artifact); err != nil {
+		if err := m.runStream(ctx, shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", artifact); err != nil {
 			return fmt.Errorf("installer failed for %s: %w", tool.Cmd, err)
 		}
 		return nil
@@ -193,7 +193,7 @@ func (m *Manager) runRemoteScript(ctx context.Context, tool catalog.Tool, artifa
 	if _, err := m.Env.Exec.LookPath("bash"); err != nil {
 		shell = "sh"
 	}
-	if err := m.run(ctx, shell, artifact); err != nil {
+	if err := m.runStream(ctx, shell, artifact); err != nil {
 		return fmt.Errorf("installer failed for %s: %w", tool.Cmd, err)
 	}
 	return nil

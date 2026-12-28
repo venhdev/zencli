@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/venhdev/zencli/internal/catalog"
 	"github.com/venhdev/zencli/internal/kernel"
@@ -120,6 +121,13 @@ type model struct {
 	logElapsed      time.Duration
 	logSpinnerIdx   int
 	logCancel       context.CancelFunc
+	rowsVer         uint64
+	cachedRowsVer   uint64
+	cachedBudgetW   int
+	cachedTier      layoutTier
+	cachedLeftInner int
+	cachedRightIn   int
+	cachedValid     bool
 }
 
 var (
@@ -252,14 +260,14 @@ const perToolProbeTimeout = 5 * time.Second
 
 func (m *model) refresh() {
 	tools := m.manager.Catalog.ForPlatform(m.platform)
-	rows := make([]row, 0, len(tools))
-	for _, tool := range tools {
-		ctx, cancel := context.WithTimeout(context.Background(), perToolProbeTimeout)
-		probe := m.manager.Probe(ctx, tool)
-		cancel()
-		rows = append(rows, row{tool: tool, probe: probe})
+	results := m.manager.ProbeAllWithTimeout(context.Background(), tools, perToolProbeTimeout)
+	rows := make([]row, len(results))
+	for i, probe := range results {
+		rows[i] = row{tool: probe.Tool, probe: probe}
 	}
 	m.rows = rows
+	m.rowsVer++
+	m.cachedValid = false
 	if m.cursor >= len(m.rows) {
 		m.cursor = len(m.rows) - 1
 	}
@@ -908,7 +916,7 @@ func truncate(s string, maxCols int) string {
 		var b strings.Builder
 		w := 0
 		for _, r := range s {
-			rw := lipgloss.Width(string(r))
+			rw := runewidth.RuneWidth(r)
 			if w+rw > maxCols {
 				break
 			}
@@ -921,7 +929,7 @@ func truncate(s string, maxCols int) string {
 	var b strings.Builder
 	w := 0
 	for _, r := range s {
-		rw := lipgloss.Width(string(r))
+		rw := runewidth.RuneWidth(r)
 		if w+rw > limit {
 			break
 		}
@@ -977,7 +985,7 @@ func wrapText(s string, width, maxLines int) []string {
 		lastSpace := -1
 		lastSep := -1
 		for i, r := range runes {
-			rw := lipgloss.Width(string(r))
+			rw := runewidth.RuneWidth(r)
 			if col+rw > width {
 				break
 			}
@@ -1202,6 +1210,17 @@ func (m *model) View() string {
 }
 
 func (m *model) measureSplitWidths(tier layoutTier, budgetW int) (leftInner, rightInner int) {
+	if m.cachedValid && m.cachedRowsVer == m.rowsVer && m.cachedTier == tier && m.cachedBudgetW == budgetW {
+		return m.cachedLeftInner, m.cachedRightIn
+	}
+	defer func() {
+		m.cachedRowsVer = m.rowsVer
+		m.cachedTier = tier
+		m.cachedBudgetW = budgetW
+		m.cachedLeftInner = leftInner
+		m.cachedRightIn = rightInner
+		m.cachedValid = true
+	}()
 	const stateFullW = 11
 	if tier == tierFullSplit {
 		cmdW, verW := lipgloss.Width("COMMAND"), lipgloss.Width("VER")

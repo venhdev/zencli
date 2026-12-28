@@ -879,6 +879,7 @@ def main():
     check_p.add_argument("-c", "--config", help="Override client config path")
     check_p.add_argument("-s", "--server", default=None, help="Specific server entry name to check (default: check all configured servers)")
     check_p.add_argument("--json", action="store_true", help="Output audit results as JSON")
+    check_p.add_argument("--format", choices=("table", "json", "tsv"), default=None, help="Output format")
 
     # add (universal / generic & preset)
     add_p = subparsers.add_parser("add", help="Add an MCP server (generic command, remote URL, or preset) to AI client(s)")
@@ -938,8 +939,38 @@ def main():
     if cmd in ("check", "status"):
         target_clients = ALL_CLIENTS if args.client in ("all", "", None) else resolve_clients(args.client)
         results = [check_client(c, config_override=args.config if len(target_clients) == 1 else None, server_name=args.server) for c in target_clients]
-        if getattr(args, "json", False):
+        fmt = getattr(args, "format", None) or ("json" if getattr(args, "json", False) else "table")
+        if fmt == "json":
             print(json.dumps(results if len(results) > 1 else results[0], indent=2))
+        elif fmt == "tsv":
+            lookup = {item["client"]: item for item in results}
+            order = ALL_CLIENTS if args.client in ("all", "", None) else target_clients
+            for k in order:
+                it = lookup.get(k, {})
+                status = it.get("status", "NOT_CONFIGURED") or "NOT_CONFIGURED"
+                srv_dict = it.get("servers", {})
+                cnt = it.get("total_servers", len(srv_dict))
+                srv_names = ", ".join(srv_dict.keys()) if srv_dict else "-"
+                srv_keys_csv = ",".join(srv_dict.keys())
+                path = it.get("config_path", "-") or "-"
+                items = list(srv_dict.items())
+                tree_rows = []
+                for i, (name, s) in enumerate(items):
+                    prefix = "└─" if i == len(items) - 1 else "├─"
+                    st = s.get("status", "CONFIGURED")
+                    sym = "✔" if st == "CONFIGURED" else "⚠"
+                    if s.get("transport") == "http":
+                        target = "http: " + str(s.get("url", ""))
+                    else:
+                        cpath = s.get("binary_path", "")
+                        sargs = s.get("args", [])
+                        target = cpath
+                        if sargs:
+                            target += " " + " ".join(sargs[:2])
+                            if len(sargs) > 2:
+                                target += "..."
+                    tree_rows.append(f"{prefix}\x1e{name}\x1e{target}\x1e{st}\x1e{sym}")
+                print("\x1f".join([status, str(cnt), srv_names, path, srv_keys_csv, "\x1d".join(tree_rows)]))
         else:
             print_status_table(results)
         return

@@ -66,13 +66,6 @@ _set_flash() {
 }
 
 _refresh_audit_data() {
-  local json_raw check_rc=0
-  json_raw="$(python3 "$_MGR_PY" check all --json 2>&1)" || check_rc=$?
-  if (( check_rc != 0 )); then
-    _set_flash "✗ MCP audit failed: ${json_raw%%$'\n'*}" "${_TUI_RED}"
-    json_raw="[]"
-  fi
-  
   CLIENT_STATUSES=()
   CLIENT_COUNTS=()
   CLIENT_SUMMARIES=()
@@ -80,50 +73,18 @@ _refresh_audit_data() {
   CLIENT_SERVER_NAMES=()
   CLIENT_TREE_DATA=()
 
-  # Parse JSON into bash-friendly unit-separated stream
-  local tsv_stream
-  tsv_stream="$(python3 -c '
-import json, sys
-try:
-    data = json.loads(sys.argv[1])
-    order = ["opencode", "agy", "claude", "codex", "cursor"]
-    lookup = {item["client"]: item for item in data}
-    for k in order:
-        it = lookup.get(k, {})
-        status = it.get("status", "NOT_CONFIGURED") or "NOT_CONFIGURED"
-        srv_dict = it.get("servers", {})
-        cnt = it.get("total_servers", len(srv_dict))
-        srv_names = ", ".join(srv_dict.keys()) if srv_dict else "-"
-        srv_keys_csv = ",".join(srv_dict.keys())
-        path = it.get("config_path", "-") or "-"
-
-        items = list(srv_dict.items())
-        tree_rows = []
-        for i, (name, s) in enumerate(items):
-            is_last = (i == len(items) - 1)
-            prefix = "└─" if is_last else "├─"
-            st = s.get("status", "CONFIGURED")
-            sym = "✔" if st == "CONFIGURED" else "⚠"
-            if s.get("transport") == "http":
-                target = "http: " + str(s.get("url", ""))
-            else:
-                cmd = s.get("binary_path", "")
-                args = s.get("args", [])
-                target = cmd
-                if args:
-                    target += " " + " ".join(args[:2])
-                    if len(args) > 2:
-                        target += "..."
-            tree_rows.append(f"{prefix}\x1e{name}\x1e{target}\x1e{st}\x1e{sym}")
-        tree_encoded = "\x1d".join(tree_rows)
-        print("\x1f".join([status, str(cnt), srv_names, path, srv_keys_csv, tree_encoded]))
-except Exception as exc:
-    sys.stderr.write(f"mcp-tui parse error: {exc}\n")
-    sys.exit(1)
-' "$json_raw" 2>&1)" || {
-    _set_flash "✗ MCP parse error: ${tsv_stream%%$'\n'*}" "${_TUI_RED}"
-    tsv_stream=""
-  }
+  # Single Python invocation emitting unit-separated TSV directly (stderr kept separate)
+  local tsv_stream err_file err_msg rc=0
+  err_file="$(mktemp "${TMPDIR:-/tmp}/zencli-mcp-err.XXXXXX")" || err_file="/dev/null"
+  tsv_stream="$(python3 "$_MGR_PY" check all --format tsv 2>"$err_file")" || rc=$?
+  if [[ "$err_file" != "/dev/null" ]]; then
+    err_msg="$(head -n 1 "$err_file" 2>/dev/null || true)"
+    rm -f "$err_file"
+  fi
+  if (( rc != 0 )); then
+    _set_flash "✗ MCP audit failed: ${err_msg:-${tsv_stream%%$'\n'*}}" "${_TUI_RED}"
+    return 0
+  fi
 
   local idx=0
   if [[ -n "$tsv_stream" ]]; then

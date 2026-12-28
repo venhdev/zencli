@@ -8,22 +8,27 @@
 #   manual  instructions only; no install/update/remove lifecycle
 # URL placeholders: {arch}, {os}, {arch_rust}, {os_lower}. Versioned {ver} URLs are not supported.
 # Optional dynamic group column (14th): free-form slug (e.g. core, runtime, ai, infra); empty defaults to other.
-id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group
-git|git|linux|apt|git|||system||git --version||||core
-curl|curl|linux|apt|curl|||system||curl --version||||core
-jq|jq|linux|apt|jq|||system||jq --version||||core
-rg|rg|linux|apt|ripgrep|||system||rg --version|||ripgrep|core
-lazygit|lazygit|linux|apt|lazygit|||system||lazygit --version||||core
-gh|gh|linux|apt|gh|||system||gh --version||||core
-uv|uv|linux|remote||https://github.com/astral-sh/uv/releases/latest/download/uv-{arch_rust}-unknown-linux-gnu.tar.gz|binary|user|~/.local/bin/uv|uv --version||||runtime
-go|go|linux|apt|golang-go|||system||go version|||golang|runtime
-codex|codex|linux|remote||https://chatgpt.com/codex/install.sh|script|user|~/.local/bin/codex|codex --version||||ai
-claude|claude|linux|remote||https://claude.ai/install.sh|script|user|~/.local/bin/claude|claude --version|||claude-code,claude_code|ai
-opencode|opencode|linux|remote||https://opencode.ai/v2/install|script|user|~/.opencode/bin/opencode|opencode --version||||ai
-agy|agy|linux|remote||https://antigravity.google/cli/install.sh|script|user|~/.local/bin/agy|agy --version||||ai
-docker|docker|linux|recipe|docker-engine|||system||docker --version|||docker-ce|infra
-claude|claude|windows|remote||https://claude.ai/install.ps1|script|user|%USERPROFILE%\.local\bin\claude.exe|claude --version|||claude-code,claude_code|ai
-codex|codex|windows|remote||https://chatgpt.com/codex/install.ps1|script|user|%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe|codex --version||||ai
-opencode|opencode|windows|manual||||||opencode --version||On Windows, use WSL or Git Bash with: bash <(curl -fsSL https://opencode.ai/v2/install)||ai
-agy|agy|windows|remote||https://antigravity.google/cli/install.ps1|script|user|%LOCALAPPDATA%\agy\bin\agy.exe|agy --version||||ai
-gh|gh|windows|winget|GitHub.cli|||user,system||gh --version||||core
+# Optional upstream column (15th): github:<owner>/<repo> for on-demand latest-version checks.
+id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group|upstream
+git|git|linux|apt|git|||system||git --version||||core|
+curl|curl|linux|apt|curl|||system||curl --version||||core|
+jq|jq|linux|apt|jq|||system||jq --version||||core|
+rg|rg|linux|apt|ripgrep|||system||rg --version|||ripgrep|core|
+lazygit|lazygit|linux|apt|lazygit|||system||lazygit --version||||core|
+gh|gh|linux|apt|gh|||system||gh --version||||core|
+uv|uv|linux|remote||https://github.com/astral-sh/uv/releases/latest/download/uv-{arch_rust}-unknown-linux-gnu.tar.gz|binary|user|~/.local/bin/uv|uv --version||||runtime|github:astral-sh/uv
+go|go|linux|apt|golang-go|||system||go version|||golang|runtime|
+fvm|fvm|linux|remote||https://fvm.app/install.sh|script|user|~/fvm/bin/fvm|fvm --version||||runtime|github:btwld/fvm
+shorebird|shorebird|linux|remote||https://shorebird.dev/install.sh|script|user|~/.shorebird/bin/shorebird|shorebird --version||||runtime|github:shorebirdtech/shorebird
+codex|codex|linux|remote||https://chatgpt.com/codex/install.sh|script|user|~/.local/bin/codex|codex --version||||ai|
+claude|claude|linux|remote||https://claude.ai/install.sh|script|user|~/.local/bin/claude|claude --version|||claude-code,claude_code|ai|
+opencode|opencode|linux|remote||https://opencode.ai/v2/install|script|user|~/.opencode/bin/opencode|opencode --version||||ai|
+agy|agy|linux|remote||https://antigravity.google/cli/install.sh|script|user|~/.local/bin/agy|agy --version||||ai|
+docker|docker|linux|recipe|docker-engine|||system||docker --version|||docker-ce|infra|
+claude|claude|windows|remote||https://claude.ai/install.ps1|script|user|%USERPROFILE%\.local\bin\claude.exe|claude --version|||claude-code,claude_code|ai|
+codex|codex|windows|remote||https://chatgpt.com/codex/install.ps1|script|user|%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe|codex --version||||ai|
+opencode|opencode|windows|manual||||||opencode --version||On Windows, use WSL or Git Bash with: bash <(curl -fsSL https://opencode.ai/v2/install)||ai|
+agy|agy|windows|remote||https://antigravity.google/cli/install.ps1|script|user|%LOCALAPPDATA%\agy\bin\agy.exe|agy --version||||ai|
+gh|gh|windows|winget|GitHub.cli|||user,system||gh --version||||core|
+fvm|fvm|windows|manual||||||fvm --version||On Windows, install via Chocolatey (choco install fvm) or Dart (dart pub global activate fvm)||runtime|github:btwld/fvm
+shorebird|shorebird|windows|remote||https://shorebird.dev/install.ps1|script|user|%USERPROFILE%\.shorebird\bin\shorebird.bat|shorebird --version||||runtime|github:shorebirdtech/shorebird

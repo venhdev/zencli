@@ -10,13 +10,15 @@ import (
 	"strings"
 )
 
-// Header is the 14-column catalog header (with optional dynamic group column).
-const Header = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group"
+// Header is the 15-column catalog header (with optional dynamic group and upstream columns).
+const Header = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group|upstream"
 
 const (
-	legacyHeader      = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases"
-	legacyColumnCount = 13
-	columnCount       = 14
+	legacyHeader14      = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group"
+	legacyHeader        = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases"
+	legacyColumnCount   = 13
+	legacyColumnCount14 = 14
+	columnCount         = 15
 )
 
 // Tool is one explicit platform/method provisioning row.
@@ -35,6 +37,7 @@ type Tool struct {
 	Instructions string
 	Aliases      []string
 	Group        string
+	Upstream     string
 	Line         int
 }
 
@@ -48,6 +51,7 @@ var (
 	sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	placeholderRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
 	groupSlugRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	upstreamRe    = regexp.MustCompile(`^github:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$`)
 	allowedVars   = map[string]bool{
 		"arch": true, "os": true, "arch_rust": true, "os_lower": true,
 	}
@@ -96,6 +100,8 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			switch trimmed {
 			case Header:
 				expectedCols = columnCount
+			case legacyHeader14:
+				expectedCols = legacyColumnCount14
 			case legacyHeader:
 				expectedCols = legacyColumnCount
 			default:
@@ -118,8 +124,12 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
 		}
 		group := ""
-		if expectedCols == columnCount {
+		if expectedCols >= legacyColumnCount14 {
 			group = strings.ToLower(fields[13])
+		}
+		upstream := ""
+		if expectedCols == columnCount {
+			upstream = fields[14]
 		}
 		t := Tool{
 			ID:           fields[0],
@@ -136,6 +146,7 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			Instructions: fields[11],
 			Aliases:      aliases,
 			Group:        group,
+			Upstream:     upstream,
 			Line:         lineNo,
 		}
 		if err := validateTool(&t); err != nil {
@@ -177,6 +188,20 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 	return c, nil
 }
 
+// ParseGitHubUpstream validates a "github:<owner>/<repo>" upstream spec,
+// rejecting path traversal segments (".", ".."), and returns "<owner>/<repo>".
+func ParseGitHubUpstream(spec string) (string, error) {
+	m := upstreamRe.FindStringSubmatch(spec)
+	if len(m) != 3 {
+		return "", fmt.Errorf("invalid upstream %q (expected github:<owner>/<repo>)", spec)
+	}
+	owner, repo := m[1], m[2]
+	if owner == "." || owner == ".." || repo == "." || repo == ".." {
+		return "", fmt.Errorf("invalid upstream %q (path traversal segment not allowed)", spec)
+	}
+	return owner + "/" + repo, nil
+}
+
 func validateTool(t *Tool) error {
 	if t.ID == "" || t.Cmd == "" || t.Platform == "" || t.Method == "" {
 		return fmt.Errorf("id, cmd, platform, and method are required")
@@ -196,6 +221,11 @@ func validateTool(t *Tool) error {
 		}
 		if !groupSlugRe.MatchString(t.Group) {
 			return fmt.Errorf("invalid group %q (expected lowercase slug [a-z0-9][a-z0-9_-]*)", t.Group)
+		}
+	}
+	if t.Upstream != "" {
+		if _, err := ParseGitHubUpstream(t.Upstream); err != nil {
+			return err
 		}
 	}
 

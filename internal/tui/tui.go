@@ -78,6 +78,10 @@ type execDoneMsg struct {
 	err    error
 }
 
+type latestCheckDoneMsg struct {
+	results map[string]kernel.LatestResult
+}
+
 type statusKind int
 
 const (
@@ -110,6 +114,8 @@ type model struct {
 	fromScope        bool
 	statusKind       statusKind
 	statusMsg        string
+	latest           map[string]kernel.LatestResult
+	checkingUpdates  bool
 	execFn           func([]string) tea.Cmd
 	streamFn         func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
 	sudoCheckFn      func() bool
@@ -264,11 +270,27 @@ func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
 const perToolProbeTimeout = 5 * time.Second
 
 func (m *model) refresh() {
+	prevProbes := make(map[string]kernel.ProbeResult, len(m.allRows))
+	for _, r := range m.allRows {
+		prevProbes[r.tool.ID] = r.probe
+	}
 	tools := m.manager.Catalog.ForPlatform(m.platform)
 	results := m.manager.ProbeAllWithTimeout(context.Background(), tools, perToolProbeTimeout)
 	rows := make([]row, len(results))
+	present := make(map[string]bool, len(results))
 	for i, probe := range results {
 		rows[i] = row{tool: probe.Tool, probe: probe}
+		present[probe.Tool.ID] = true
+		if m.latest != nil {
+			if prev, ok := prevProbes[probe.Tool.ID]; ok && (prev.Version != probe.Version || prev.Installed != probe.Installed) {
+				delete(m.latest, probe.Tool.ID)
+			}
+		}
+	}
+	for id := range m.latest {
+		if !present[id] {
+			delete(m.latest, id)
+		}
 	}
 	prevGroup := m.activeGroup()
 	m.allRows = rows
@@ -472,6 +494,36 @@ func (m *model) currentListCapacity() int {
 	return capRows
 }
 
+func (m *model) clearLatestForTool(name string) {
+	if len(m.latest) == 0 {
+		return
+	}
+	delete(m.latest, name)
+	for _, r := range m.allRows {
+		if r.tool.Cmd == name || r.tool.ID == name {
+			delete(m.latest, r.tool.ID)
+		}
+	}
+}
+
+func (m *model) renderVersionCell(toolID, ver string, verW int) string {
+	if ver == "" {
+		ver = "-"
+	}
+	if lr, ok := m.latest[toolID]; ok && lr.HasUpdate && verW >= 3 {
+		return dimStyle.Render(truncate(ver, verW-2)) + warnStyle.Render(" ↑")
+	}
+	return dimStyle.Render(truncate(ver, verW))
+}
+
+func (m *model) renderVersionCellPadded(toolID, ver string, verW int) string {
+	cell := m.renderVersionCell(toolID, ver, verW)
+	if pad := verW - lipgloss.Width(cell); pad > 0 {
+		return cell + strings.Repeat(" ", pad)
+	}
+	return cell
+}
+
 func (m *model) syncScrollOffset() {
 	start, _, _ := m.visibleWindow(m.currentListCapacity())
 	m.scrollOffset = start
@@ -555,11 +607,37 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.setStatus(statusErr, fmt.Sprintf("✗ %s %s failed: %v", msg.action, msg.tool, msg.err))
 		} else {
+			m.clearLatestForTool(msg.tool)
 			m.setStatus(statusOK, fmt.Sprintf("✓ %s %s completed", msg.action, msg.tool))
 		}
 		m.refresh()
 		m.screen = screenList
 		m.fromScope = false
+		return m, nil
+	case latestCheckDoneMsg:
+		m.checkingUpdates = false
+		m.latest = msg.results
+		updates := 0
+		errs := 0
+		for _, r := range msg.results {
+			if r.Err != "" {
+				errs++
+			} else if r.HasUpdate {
+				updates++
+			}
+		}
+		switch {
+		case len(msg.results) == 0:
+			m.setStatus(statusInfo, "No tools declare an upstream source")
+		case updates > 0 && errs > 0:
+			m.setStatus(statusInfo, fmt.Sprintf("↑ %d update(s) available (%d check error(s))", updates, errs))
+		case updates > 0:
+			m.setStatus(statusOK, fmt.Sprintf("↑ %d update(s) available", updates))
+		case errs > 0:
+			m.setStatus(statusErr, fmt.Sprintf("✗ Update check failed for %d tool(s)", errs))
+		default:
+			m.setStatus(statusOK, "✓ Checked tools are up to date")
+		}
 		return m, nil
 	case sudoAuthDoneMsg:
 		if msg.err != nil {
@@ -596,6 +674,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.setStatus(statusErr, fmt.Sprintf("✗ %s %s failed (%s): %v", msg.action, msg.tool, formatElapsed(msg.elapsed), msg.err))
 		} else {
+			m.clearLatestForTool(msg.tool)
 			m.setStatus(statusOK, fmt.Sprintf("✓ %s %s completed (%s)", msg.action, msg.tool, formatElapsed(msg.elapsed)))
 		}
 		m.refresh()
@@ -691,6 +770,24 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 		case "r":
 			m.setStatus(statusInfo, "↻ Refreshed local probes")
 			m.refresh()
+		case "c":
+			if m.checkingUpdates {
+				return m, nil
+			}
+			if len(m.allRows) == 0 {
+				m.setStatus(statusInfo, "No tools to check")
+				return m, nil
+			}
+			m.checkingUpdates = true
+			m.setStatus(statusInfo, "⟳ Checking upstream updates...")
+			probes := make([]kernel.ProbeResult, len(m.allRows))
+			for i, item := range m.allRows {
+				probes[i] = item.probe
+			}
+			mgr := m.manager
+			return m, func() tea.Msg {
+				return latestCheckDoneMsg{results: mgr.CheckLatestAll(context.Background(), probes)}
+			}
 		case "esc":
 			if m.searchQuery != "" {
 				m.searchQuery = ""
@@ -1658,9 +1755,9 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 	if prefix == "" && m.screen == screenList {
 		title := strings.TrimPrefix(m.leftPaneTitle(false), "[1] ")
 		return title, focusBorderChr, titleStyle,
-			"↑/k ↓/j Move · Tab Group · / Search · Enter Actions · q Quit",
-			"↑↓ Move · Tab · / · ⏎ Actions · q",
-			"↑↓ · Tab · / · ⏎ · q"
+			"↑/k ↓/j Move · Tab Group · / Search · c Check · Enter Actions · q Quit",
+			"↑↓ Move · Tab · / · c · ⏎ Actions · q",
+			"↑↓ · Tab · / · c · ⏎ · q"
 	}
 	if !m.hasValidCursor() {
 		return p + "Detail", dimBorderChr, inactiveHdrStyle,
@@ -1670,9 +1767,9 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 	switch m.screen {
 	case screenList:
 		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
-			"↑/k ↓/j Move · Tab Group · / Search · Enter/→ Lock · r Refresh · q Quit",
-			"↑↓ Move · Tab Group · / Search · ⏎/→ Lock · q Quit",
-			"↑↓ · Tab · / · ⏎/→ · q"
+			"↑/k ↓/j Move · Tab Group · / Search · Enter/→ Lock · c Check · r Refresh · q Quit",
+			"↑↓ Move · Tab · / · ⏎/→ Lock · c Check · q Quit",
+			"↑↓ · Tab · / · c · ⏎/→ · q"
 	case screenActions:
 		if prefix == "" {
 			return "Detail: " + cmd, focusBorderChr, titleStyle,
@@ -1790,15 +1887,11 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 				}
 			}
 			stateCell := padRight(stateStyled(stateLabel(item.probe)), stateW)
-			ver := item.probe.Version
-			if ver == "" {
-				ver = "-"
-			}
 			line := fmt.Sprintf("%s%s  %s  %s",
 				prefix,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
 				stateCell,
-				dimStyle.Render(truncate(ver, verW)),
+				m.renderVersionCell(item.tool.ID, item.probe.Version, verW),
 			)
 			if i == m.cursor {
 				line = activeRow.Render(padRight(line, innerW))
@@ -1844,7 +1937,7 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 				prefix,
 				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				dimStyle.Render(truncate(ver, verW)),
+				m.renderVersionCell(item.tool.ID, ver, verW),
 			)
 		} else {
 			availCmd := innerW - 4
@@ -1920,6 +2013,15 @@ func (m *model) buildDetailLines(item row, innerW int) []string {
 
 	var lines []string
 	lines = append(lines, labelStyle.Render("Status")+" "+statusCell)
+	if lr, ok := m.latest[tool.ID]; ok {
+		if lr.Err != "" {
+			appendWrappedField(&lines, "Latest", "check failed: "+lr.Err, errStyle.Render, innerW, 2)
+		} else if lr.HasUpdate {
+			appendWrappedField(&lines, "Latest", lr.Latest+" (update available)", warnStyle.Render, innerW, 2)
+		} else if lr.Latest != "" {
+			appendWrappedField(&lines, "Latest", lr.Latest+" (up to date)", okStyle.Render, innerW, 2)
+		}
+	}
 	lines = append(lines, labelStyle.Render("Group")+" "+truncate(tool.EffectiveGroup(), valW))
 	lines = append(lines, labelStyle.Render("Method")+" "+methodCell)
 	appendWrappedField(&lines, "Source", tool.SourceDescription(), nil, innerW, 3)
@@ -2218,7 +2320,7 @@ func (m *model) buildSingleListLines(innerW, innerH int) ([]string, string) {
 				prefix,
 				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				dimStyle.Render(padRight(truncate(ver, verW), verW)),
+				m.renderVersionCellPadded(item.tool.ID, ver, verW),
 				mCell,
 			)
 		} else if verW >= 1 {
@@ -2226,7 +2328,7 @@ func (m *model) buildSingleListLines(innerW, innerH int) ([]string, string) {
 				prefix,
 				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				dimStyle.Render(truncate(ver, verW)),
+				m.renderVersionCell(item.tool.ID, ver, verW),
 			)
 		} else {
 			availCmd := innerW - 4

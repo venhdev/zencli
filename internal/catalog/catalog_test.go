@@ -53,6 +53,21 @@ func TestLoadRepositoryCatalog(t *testing.T) {
 	if codexWin, ok := c.Match("windows", "codex"); !ok || codexWin.Target != `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` {
 		t.Fatalf("expected windows codex target in LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin, got %#v %v", codexWin, ok)
 	}
+	if fvmLin, ok := c.Match("linux", "fvm"); !ok || fvmLin.Method != "remote" || fvmLin.Target != "~/fvm/bin/fvm" || fvmLin.EffectiveGroup() != "runtime" || fvmLin.Upstream != "github:btwld/fvm" {
+		t.Fatalf("expected linux fvm remote entry in runtime with upstream, got %#v %v", fvmLin, ok)
+	}
+	if sbLin, ok := c.Match("linux", "shorebird"); !ok || sbLin.Method != "remote" || sbLin.Target != "~/.shorebird/bin/shorebird" || sbLin.EffectiveGroup() != "runtime" || sbLin.Upstream != "github:shorebirdtech/shorebird" {
+		t.Fatalf("expected linux shorebird remote entry in runtime with upstream, got %#v %v", sbLin, ok)
+	}
+	if uvLin, ok := c.Match("linux", "uv"); !ok || uvLin.Upstream != "github:astral-sh/uv" {
+		t.Fatalf("expected linux uv upstream github:astral-sh/uv, got %#v %v", uvLin, ok)
+	}
+	if fvmWin, ok := c.Match("windows", "fvm"); !ok || fvmWin.Method != "manual" || fvmWin.EffectiveGroup() != "runtime" || fvmWin.Upstream != "github:btwld/fvm" {
+		t.Fatalf("expected windows fvm manual entry in runtime with upstream, got %#v %v", fvmWin, ok)
+	}
+	if sbWin, ok := c.Match("windows", "shorebird"); !ok || sbWin.Method != "remote" || sbWin.Target != `%USERPROFILE%\.shorebird\bin\shorebird.bat` || sbWin.EffectiveGroup() != "runtime" || sbWin.Upstream != "github:shorebirdtech/shorebird" {
+		t.Fatalf("expected windows shorebird remote entry in runtime with upstream, got %#v %v", sbWin, ok)
+	}
 }
 
 func TestParseInvalidCatalogs(t *testing.T) {
@@ -92,6 +107,17 @@ func TestParseInvalidCatalogs(t *testing.T) {
 		{"reserved-group-all", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "all")}},
 		{"leading-hyphen-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "-ai")}},
 		{"leading-underscore-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "_ai")}},
+		{"invalid-upstream", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "gitlab:a/b")}},
+		{"upstream-traversal-owner", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:../admin")}},
+		{"upstream-traversal-repo", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:a/..")}},
+		{"upstream-dot-owner", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:./a")}},
+		{"upstream-dot-repo", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:a/.")}},
+		{"upstream-trailing-slash", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:a/b/")}},
+		{"upstream-extra-segment", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:a/b/c")}},
+		{"upstream-empty-owner", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:/b")}},
+		{"upstream-empty-repo", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:a/")}},
+		{"upstream-empty-spec", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:")}},
+		{"header15-row14-mismatch", []string{"g|g|linux|apt|g|||system||g --version||||core"}},
 		{"header14-row13-mismatch", []string{"g|g|linux|apt|g|||system||g --version|||"}},
 		{"recipe-target", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "system", "/tmp/r", "r --version")}},
 		{"recipe-url", []string{row("r", "r", "linux", "recipe", "example-recipe", "https://example.invalid", "", "system", "", "r --version")}},
@@ -150,7 +176,7 @@ func TestDynamicGroupsAndLegacyHeader(t *testing.T) {
 
 	// 2. Dynamic 14-column groups preserve first-seen order without hardcoded enum,
 	// normalize uppercase slugs, and stay isolated by platform.
-	dynamic := Header + "\n" +
+	dynamic := legacyHeader14 + "\n" +
 		"a|a|linux|apt|a|||system||a --version||||custom-db\n" +
 		"b|b|linux|apt|b|||system||b --version||||AI\n" +
 		"c|c|linux|apt|c|||system||c --version||||custom-db\n" +
@@ -174,7 +200,18 @@ func TestDynamicGroupsAndLegacyHeader(t *testing.T) {
 		t.Fatalf("expected windows group [win-only], got %v", winGroups)
 	}
 
-	// 3. Legacy 13-column header rejects a 14-column row.
+	// 3. Legacy 14-column header stays readable and leaves Upstream empty.
+	legacy14 := legacyHeader14 + "\n" +
+		"git|git|linux|apt|git|||system||git --version||||core\n"
+	cLegacy14, err := Parse(strings.NewReader(legacy14), "legacy14.catalog")
+	if err != nil {
+		t.Fatalf("legacy 14-column catalog rejected: %v", err)
+	}
+	if cLegacy14.Tools[0].EffectiveGroup() != "core" || cLegacy14.Tools[0].Upstream != "" {
+		t.Fatalf("unexpected legacy14 tool: %#v", cLegacy14.Tools[0])
+	}
+
+	// 4. Legacy 13-column header rejects a 14-column row.
 	mixed := legacyHeader + "\n" +
 		"git|git|linux|apt|git|||system||git --version||||core\n"
 	if _, err := Parse(strings.NewReader(mixed), "mixed.catalog"); err == nil {

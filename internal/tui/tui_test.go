@@ -287,8 +287,11 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 	}
 	for _, want := range []string{"uv-aarch64-unknown-linux-gnu.tar.gz", "Actions", "Check"} {
 		if want == "Check" {
-			if strings.Contains(ultra, "Check") {
-				t.Fatalf("Check action must remain removed:\n%s", ultra)
+			// Verify the removed Detail-pane "Check" action is absent (the footer hint "c Check" is expected).
+			for _, line := range strings.Split(ultra, "\n") {
+				if strings.Contains(line, "│") && strings.Contains(line, "Check") {
+					t.Fatalf("Check action must remain removed from pane:\n%s", ultra)
+				}
 			}
 			continue
 		}
@@ -615,10 +618,10 @@ func TestGroupTabsAndRealtimeSearch(t *testing.T) {
 	dir := t.TempDir()
 	catPath := filepath.Join(dir, "tools.catalog")
 	raw := catalog.Header + "\n" +
-		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core\n" +
-		"uv|uv|linux|apt|uv|||system|" + filepath.Join(dir, "missing-uv") + "|uv --version||||runtime\n" +
-		"claude|claude|linux|apt|claude|||system|" + filepath.Join(dir, "missing-claude") + "|claude --version|||claude-code|ai\n" +
-		"codex|codex|linux|apt|codex|||system|" + filepath.Join(dir, "missing-codex") + "|codex --version||||ai\n"
+		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core|\n" +
+		"uv|uv|linux|apt|uv|||system|" + filepath.Join(dir, "missing-uv") + "|uv --version||||runtime|\n" +
+		"claude|claude|linux|apt|claude|||system|" + filepath.Join(dir, "missing-claude") + "|claude --version|||claude-code|ai|\n" +
+		"codex|codex|linux|apt|codex|||system|" + filepath.Join(dir, "missing-codex") + "|codex --version||||ai|\n"
 	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -802,5 +805,110 @@ func TestGroupTabsPaginationAndANSISafeTruncation(t *testing.T) {
 	m.refresh()
 	if m.activeGroup() != "all" {
 		t.Fatalf("expected active group reset to 'all' after reload removed group, got %q", m.activeGroup())
+	}
+}
+
+func TestOnDemandLatestCheckKeyAndDisplay(t *testing.T) {
+	dir := t.TempDir()
+	catPath := filepath.Join(dir, "tools.catalog")
+	raw := catalog.Header + "\n" +
+		"fvm|fvm|linux|remote||https://fvm.app/install.sh|script|user|~/fvm/bin/fvm|fvm --version||||runtime|github:btwld/fvm\n"
+	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Load(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := kernel.NewManager(cat, manifest.New(filepath.Join(dir, "m.json")), kernel.OSEnv{Platform: "linux"}, nil)
+	m := newModel(Options{CatalogPath: catPath}, mgr, "linux")
+	// No auto check on Init().
+	if cmd := m.Init(); cmd != nil {
+		t.Fatalf("expected Init() to return nil (no auto check), got %v", cmd)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	m.allRows[0].probe.Version = "4.3.2"
+	m.rows[0].probe.Version = "4.3.2"
+
+	// Pressing 'c' schedules an async check command, and a second 'c' debounces.
+	_, cmd := m.Update(runeKey('c'))
+	if cmd == nil || !m.checkingUpdates {
+		t.Fatalf("expected 'c' to start async check, checking=%v cmd=%v", m.checkingUpdates, cmd)
+	}
+	if _, cmd2 := m.Update(runeKey('c')); cmd2 != nil {
+		t.Fatal("expected second 'c' while checking to debounce")
+	}
+
+	// Simulate check completion with an available update across all 3 layout tiers.
+	m.Update(latestCheckDoneMsg{results: map[string]kernel.LatestResult{
+		"fvm": {ToolID: "fvm", Latest: "4.4.1", HasUpdate: true},
+	}})
+	if m.checkingUpdates {
+		t.Fatal("expected checkingUpdates cleared after latestCheckDoneMsg")
+	}
+	if !strings.Contains(m.statusMsg, "1 update(s) available") {
+		t.Fatalf("unexpected statusMsg: %q", m.statusMsg)
+	}
+	for _, w := range []int{110, 80, 50} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 24})
+		view := m.View()
+		if gotW := maxLineWidth(view); gotW > w {
+			t.Fatalf("width=%d overflowed: got %d\n%s", w, gotW, view)
+		}
+		if !strings.Contains(view, "↑") {
+			t.Fatalf("expected ↑ indicator at width=%d:\n%s", w, view)
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	view := m.View()
+	if !strings.Contains(view, "4.4.1 (update available)") {
+		t.Fatalf("expected Latest update line in detail pane:\n%s", view)
+	}
+	if !strings.Contains(view, "c Check") {
+		t.Fatalf("expected 'c Check' footer hint:\n%s", view)
+	}
+
+	// Remaining status branches + detail pane states (up to date, error).
+	m.Update(latestCheckDoneMsg{results: map[string]kernel.LatestResult{}})
+	if !strings.Contains(m.statusMsg, "No tools declare an upstream source") {
+		t.Fatalf("unexpected empty status: %q", m.statusMsg)
+	}
+	m.Update(latestCheckDoneMsg{results: map[string]kernel.LatestResult{
+		"a": {ToolID: "a", Latest: "2.0.0", HasUpdate: true},
+		"b": {ToolID: "b", Err: "HTTP 403"},
+	}})
+	if !strings.Contains(m.statusMsg, "1 update(s) available (1 check error(s))") {
+		t.Fatalf("unexpected mixed status: %q", m.statusMsg)
+	}
+	m.Update(latestCheckDoneMsg{results: map[string]kernel.LatestResult{
+		"fvm": {ToolID: "fvm", Err: "HTTP 403 rate limit"},
+	}})
+	if !strings.Contains(m.statusMsg, "Update check failed for 1 tool(s)") || !strings.Contains(m.View(), "check failed:") {
+		t.Fatalf("expected error status and detail line, status=%q", m.statusMsg)
+	}
+	m.Update(latestCheckDoneMsg{results: map[string]kernel.LatestResult{
+		"fvm": {ToolID: "fvm", Latest: "4.3.2", HasUpdate: false},
+	}})
+	if !strings.Contains(m.statusMsg, "up to date") || !strings.Contains(m.View(), "4.3.2 (up to date)") {
+		t.Fatalf("expected up-to-date status and detail line, status=%q", m.statusMsg)
+	}
+
+	// Successful execDoneMsg / logDoneMsg clears stale m.latest entry for that tool.
+	m.latest["fvm"] = kernel.LatestResult{ToolID: "fvm", Latest: "4.4.1", HasUpdate: true}
+	m.Update(execDoneMsg{action: actionUpdate, tool: "fvm", err: nil})
+	if _, ok := m.latest["fvm"]; ok {
+		t.Fatal("expected execDoneMsg success to clear stale m.latest[fvm]")
+	}
+	m.latest["fvm"] = kernel.LatestResult{ToolID: "fvm", Latest: "4.4.1", HasUpdate: true}
+	m.Update(logDoneMsg{id: m.logRunID, action: actionUpdate, tool: "fvm", err: nil})
+	if _, ok := m.latest["fvm"]; ok {
+		t.Fatal("expected logDoneMsg success to clear stale m.latest[fvm]")
+	}
+
+	// Pressing 'c' with empty allRows short-circuits without spawning a command.
+	m.allRows = nil
+	m.rows = nil
+	if _, cmd := m.Update(runeKey('c')); cmd != nil || m.checkingUpdates || !strings.Contains(m.statusMsg, "No tools to check") {
+		t.Fatalf("expected empty 'c' short-circuit, cmd=%v checking=%v status=%q", cmd, m.checkingUpdates, m.statusMsg)
 	}
 }

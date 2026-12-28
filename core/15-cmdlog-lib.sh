@@ -100,6 +100,10 @@ _cmdlog_clean() {
   while (($# > 0)); do
     case "$1" in
       --keep|-k)
+        if [[ $# -lt 2 || ! "$2" =~ ^[0-9]+$ ]]; then
+          echo "Error: --keep requires a non-negative integer." >&2
+          return 1
+        fi
         keep="$2"
         shift 2
         ;;
@@ -192,35 +196,8 @@ _cmdlog_list() {
   ((limit <= 0)) && limit=10
 
   local entries=()
-  local -A seen_cmds=()
-  local ts status dur cwd cmd
   local current_pwd="${PWD:-$HOME}"
-
-  while IFS=$'\t' read -r ts status dur cwd cmd || [[ -n $cmd ]]; do
-    [[ -n $ts ]] || continue
-
-    if ((cwd_only)) && [[ $cwd != "$current_pwd" ]]; then
-      continue
-    fi
-
-    if [[ -n $query ]]; then
-      local lower_cmd="${cmd,,}"
-      local lower_query="${query,,}"
-      if [[ $lower_cmd != *"$lower_query"* && ${cwd,,} != *"$lower_query"* ]]; then
-        continue
-      fi
-    fi
-
-    # Deduplication: keep only the latest occurrence (O(1) hash lookup)
-    [[ -n $cmd ]] || continue
-    if [[ -n ${seen_cmds[$cmd]+x} ]]; then
-      continue
-    fi
-    seen_cmds[$cmd]=1
-
-    entries+=("$ts"$'\t'"$status"$'\t'"$dur"$'\t'"$cwd"$'\t'"$cmd")
-    ((${#entries[@]} >= limit)) && break
-  done < <(_cmdlog_parse_records "$file")
+  _cmdlog_collect_entries "$file" "$cwd_only" "$query" "$limit" entries
 
   local total=${#entries[@]}
   if ((total == 0)); then

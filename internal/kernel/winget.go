@@ -30,17 +30,6 @@ func (m *Manager) checkWingetAdmin(scope string) error {
 	return nil
 }
 
-func (m *Manager) runCapture(ctx context.Context, name string, args ...string) (string, error) {
-	out, err := m.Env.Exec.Run(ctx, name, args...)
-	if out != "" {
-		fmt.Fprint(m.Out, out)
-		if !strings.HasSuffix(out, "\n") {
-			fmt.Fprintln(m.Out)
-		}
-	}
-	return out, err
-}
-
 func containsAnyFold(out string, markers []string) bool {
 	lower := strings.ToLower(out)
 	for _, marker := range markers {

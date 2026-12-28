@@ -127,25 +127,64 @@ func splitIncompleteEscape(s string) (complete, tail string) {
 	return s, ""
 }
 
-func (b *logBuffer) appendChunk(raw string) {
-	if raw == "" {
-		return
-	}
+func (b *logBuffer) stripAndBufferANSI(raw string) string {
 	combined := b.escTail + raw
 	b.escTail = ""
 	combined = ansiRe.ReplaceAllString(combined, "")
 	combined, tail := splitIncompleteEscape(combined)
 	b.escTail = tail
+	return combined
+}
+
+func (b *logBuffer) writeLineSegment(chunk string) {
+	rem := maxLogLineBytes - b.tail.Len()
+	if rem <= 0 {
+		return
+	}
+	if len(chunk) > rem {
+		for rem > 0 && !utf8.RuneStart(chunk[rem]) {
+			rem--
+		}
+		chunk = chunk[:rem]
+	}
+	b.tail.WriteString(chunk)
+}
+
+func (b *logBuffer) trimToLimit() {
+	limit := maxLogLines
+	if len(b.lines) > 1 && b.lines[len(b.lines)-1] == "" {
+		limit = maxLogLines + 1
+	}
+	if len(b.lines) <= limit {
+		return
+	}
+	drop := len(b.lines) - limit
+	if cap(b.lines) > 2*limit {
+		trimmed := make([]string, limit)
+		copy(trimmed, b.lines[drop:])
+		b.lines = trimmed
+		return
+	}
+	n := copy(b.lines, b.lines[drop:])
+	for i := n; i < len(b.lines); i++ {
+		b.lines[i] = ""
+	}
+	b.lines = b.lines[:n]
+}
+
+func (b *logBuffer) appendChunk(raw string) {
+	if raw == "" {
+		return
+	}
+	combined := b.stripAndBufferANSI(raw)
 	if combined == "" {
 		return
 	}
-
 	clean := strings.ReplaceAll(combined, "\r\n", "\n")
 	clean = strings.ReplaceAll(clean, "\t", "    ")
 
 	for i := 0; i < len(clean); i++ {
-		ch := clean[i]
-		switch ch {
+		switch clean[i] {
 		case '\r':
 			b.pendingCR = true
 		case '\n':
@@ -169,39 +208,12 @@ func (b *logBuffer) appendChunk(raw string) {
 			for j < len(clean) && clean[j] != '\r' && clean[j] != '\n' {
 				j++
 			}
-			if rem := maxLogLineBytes - b.tail.Len(); rem > 0 {
-				chunk := clean[i:j]
-				if len(chunk) > rem {
-					for rem > 0 && !utf8.RuneStart(chunk[rem]) {
-						rem--
-					}
-					chunk = chunk[:rem]
-				}
-				b.tail.WriteString(chunk)
-			}
+			b.writeLineSegment(clean[i:j])
 			i = j - 1
 		}
 	}
 	b.flushTail()
-
-	limit := maxLogLines
-	if len(b.lines) > 1 && b.lines[len(b.lines)-1] == "" {
-		limit = maxLogLines + 1
-	}
-	if len(b.lines) > limit {
-		drop := len(b.lines) - limit
-		if cap(b.lines) > 2*limit {
-			trimmed := make([]string, limit)
-			copy(trimmed, b.lines[drop:])
-			b.lines = trimmed
-		} else {
-			n := copy(b.lines, b.lines[drop:])
-			for i := n; i < len(b.lines); i++ {
-				b.lines[i] = ""
-			}
-			b.lines = b.lines[:n]
-		}
-	}
+	b.trimToLimit()
 }
 
 func (b *logBuffer) displayLines() []string {

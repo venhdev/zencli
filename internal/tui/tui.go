@@ -915,20 +915,12 @@ func truncate(s string, maxCols int) string {
 	if lipgloss.Width(s) <= maxCols {
 		return s
 	}
-	if maxCols <= 3 {
-		var b strings.Builder
-		w := 0
-		for _, r := range s {
-			rw := runewidth.RuneWidth(r)
-			if w+rw > maxCols {
-				break
-			}
-			b.WriteRune(r)
-			w += rw
-		}
-		return b.String()
-	}
 	limit := maxCols - 3
+	suffix := "..."
+	if maxCols <= 3 {
+		limit = maxCols
+		suffix = ""
+	}
 	var b strings.Builder
 	w := 0
 	for _, r := range s {
@@ -939,7 +931,7 @@ func truncate(s string, maxCols int) string {
 		b.WriteRune(r)
 		w += rw
 	}
-	b.WriteString("...")
+	b.WriteString(suffix)
 	return b.String()
 }
 
@@ -1525,7 +1517,7 @@ func (m *model) composeRightBody(usePinned bool, detailLines, bottomLines, cardL
 
 func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines int) ([]string, string) {
 	if len(m.rows) == 0 {
-		return []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", innerW))}, ""
+		return []string{m.emptyCatalogLine(innerW)}, ""
 	}
 	capacity := innerH - headerLines
 	if capacity < 1 {
@@ -1874,13 +1866,13 @@ func (m *model) viewSinglePane() string {
 		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
 	}
 	box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
-	return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
+	return m.assembleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 }
 
-func (m *model) assembleSingleFrame(totalBoxW int, box, fullFtr, medFtr, shortFtr string) string {
+func (m *model) assembleFrame(totalBoxW int, content, fullFtr, medFtr, shortFtr string) string {
 	lines := []string{
 		m.renderTopBar(totalBoxW),
-		box,
+		content,
 	}
 	if status := m.renderStatus(totalBoxW); status != "" {
 		lines = append(lines, status)
@@ -1889,9 +1881,13 @@ func (m *model) assembleSingleFrame(totalBoxW int, box, fullFtr, medFtr, shortFt
 	return strings.Join(lines, "\n")
 }
 
+func (m *model) emptyCatalogLine(maxW int) string {
+	return dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", maxW))
+}
+
 func (m *model) buildSingleListLines(innerW, innerH int) ([]string, string) {
 	if len(m.rows) == 0 {
-		return []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", innerW))}, ""
+		return []string{m.emptyCatalogLine(innerW)}, ""
 	}
 	headerLines := 0
 	if innerH >= 5 && innerW >= 24 {

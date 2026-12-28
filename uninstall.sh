@@ -30,10 +30,25 @@ echo "Uninstalling dotfiles from $DIR..."
 
 # 1. Deterministic rollback using .installed.json if present
 _strip_hooks_py='
-import os, re, sys
+import os, re, sys, tempfile
 load_re = re.compile(r"^# Load (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
 unset_re = re.compile(r"^unset _(?:cfg|f) (?:DOTFILES|ZEN|ZENCLI)\s*$")
 end_re = re.compile(r"^# End (dotfiles|zen|zencli|Zen|ZenCLI)\s*$")
+def write_rc_atomic(path, content):
+    target_dir = os.path.dirname(os.path.abspath(path)) or "."
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    fd, tmp_path = tempfile.mkstemp(prefix=".zencli-rc-", suffix=".tmp", dir=target_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 def strip_zencli_hooks(content):
     lines = content.splitlines()
     out = []
@@ -74,7 +89,8 @@ manifest_file = sys.argv[1]
 try:
     with open(manifest_file, "r") as f:
         data = json.load(f)
-except Exception:
+except (OSError, ValueError) as exc:
+    print(f"Warning: could not read manifest {manifest_file}: {exc}; falling back to standard cleanup.", file=sys.stderr)
     sys.exit(0)
 
 # 1. Restore symlinks / backups
@@ -101,8 +117,7 @@ for rc in data.get("shell_hooks", []):
             content = f.read()
         cleaned = strip_zencli_hooks(content)
         if cleaned != content:
-            with open(rc, "w") as f:
-                f.write(cleaned)
+            write_rc_atomic(rc, cleaned)
             print(f"✔ Cleaned shell hook from: {rc}")
 
 # 3. Unset git includes (safe argv invocation, no shell interpolation)
@@ -157,8 +172,7 @@ with open(path, "r") as f:
     content = f.read()
 cleaned = strip_zencli_hooks(content)
 if cleaned != content:
-    with open(path, "w") as f:
-        f.write(cleaned)
+    write_rc_atomic(path, cleaned)
     print(f"✔ Cleaned shell hook from: {path}")
 PY
   else

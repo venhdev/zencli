@@ -240,6 +240,29 @@ def _find_toml_header_end(s):
     return -1
 
 
+def _read_toml_key_segment(raw, i):
+    """Read one bare or quoted TOML dotted-key segment starting at i."""
+    if raw[i] in ('"', "'"):
+        quote = raw[i]
+        i += 1
+        buf = []
+        while i < len(raw) and raw[i] != quote:
+            if quote == '"' and raw[i] == "\\" and i + 1 < len(raw):
+                esc = raw[i + 1]
+                buf.append(_TOML_ESCAPES.get(esc, esc))
+                i += 2
+                continue
+            buf.append(raw[i])
+            i += 1
+        if i >= len(raw):
+            return None, i
+        return "".join(buf), i + 1
+    start = i
+    while i < len(raw) and raw[i] not in ". \t":
+        i += 1
+    return raw[start:i], i
+
+
 def _split_toml_table_key(line):
     """Return dotted table parts if line is a TOML [table] header, else None."""
     s = line.strip()
@@ -259,27 +282,10 @@ def _split_toml_table_key(line):
             i += 1
         if i >= len(raw):
             break
-        if raw[i] in ('"', "'"):
-            quote = raw[i]
-            i += 1
-            buf = []
-            while i < len(raw) and raw[i] != quote:
-                if quote == '"' and raw[i] == "\\" and i + 1 < len(raw):
-                    esc = raw[i + 1]
-                    buf.append(_TOML_ESCAPES.get(esc, esc))
-                    i += 2
-                    continue
-                buf.append(raw[i])
-                i += 1
-            if i >= len(raw):
-                return None
-            i += 1
-            parts.append("".join(buf))
-        else:
-            start = i
-            while i < len(raw) and raw[i] not in ". \t":
-                i += 1
-            parts.append(raw[start:i])
+        seg, i = _read_toml_key_segment(raw, i)
+        if seg is None:
+            return None
+        parts.append(seg)
         while i < len(raw) and raw[i] in " \t":
             i += 1
         if i < len(raw):
@@ -566,7 +572,7 @@ def check_client(client, config_override=None, server_name=None):
                 res["transport"] = primary_s["transport"]
                 res["url"] = primary_s["url"]
 
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as e:
         res["status"] = f"ERROR: {e}"
 
     return res

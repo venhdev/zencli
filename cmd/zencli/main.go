@@ -179,25 +179,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if command == "update" && len(commandArgs) > 0 && commandArgs[0] == "self" {
-		checkOnly := false
-		for _, a := range commandArgs[1:] {
-			switch a {
-			case "--check":
-				checkOnly = true
-			default:
-				fmt.Fprintf(stderr, "Error: unknown flag %q for 'update self'\n", a)
-				return 2
-			}
-		}
-		if err := kernel.SelfUpdate(ctx, kernel.SelfUpdateOptions{
-			CurrentVersion: version,
-			CheckOnly:      checkOnly,
-			Out:            stdout,
-		}); err != nil {
-			fmt.Fprintln(stderr, "Error:", err)
-			return 1
-		}
-		return 0
+		return runSelfUpdate(ctx, commandArgs[1:], stdout, stderr)
 	}
 
 	cat, err := catalog.Load(opts.catalogPath)
@@ -215,28 +197,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	switch command {
 	case "match":
-		if len(commandArgs) == 0 {
-			fmt.Fprintln(stderr, "Error: match requires at least one name")
-			return 2
-		}
-		if len(commandArgs) == 1 {
-			if tool, ok := cat.Match(env.Platform, commandArgs[0]); ok {
-				fmt.Fprintln(stdout, tool.ID)
-				return 0
-			}
-			return 1
-		}
-		matched := false
-		for _, arg := range commandArgs {
-			if tool, ok := cat.Match(env.Platform, arg); ok {
-				fmt.Fprintf(stdout, "%s\t%s\n", arg, tool.ID)
-				matched = true
-			}
-		}
-		if matched {
-			return 0
-		}
-		return 1
+		return runMatch(cat, env.Platform, commandArgs, stdout, stderr)
 	case "list":
 		return runList(ctx, manager, env.Platform, stdout)
 	case "check":
@@ -280,6 +241,53 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stderr)
 		return 2
 	}
+}
+
+func runSelfUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	checkOnly := false
+	for _, a := range args {
+		switch a {
+		case "--check":
+			checkOnly = true
+		default:
+			fmt.Fprintf(stderr, "Error: unknown flag %q for 'update self'\n", a)
+			return 2
+		}
+	}
+	if err := kernel.SelfUpdate(ctx, kernel.SelfUpdateOptions{
+		CurrentVersion: version,
+		CheckOnly:      checkOnly,
+		Out:            stdout,
+	}); err != nil {
+		fmt.Fprintln(stderr, "Error:", err)
+		return 1
+	}
+	return 0
+}
+
+func runMatch(cat *catalog.Catalog, platform string, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Error: match requires at least one name")
+		return 2
+	}
+	if len(args) == 1 {
+		if tool, ok := cat.Match(platform, args[0]); ok {
+			fmt.Fprintln(stdout, tool.ID)
+			return 0
+		}
+		return 1
+	}
+	matched := false
+	for _, arg := range args {
+		if tool, ok := cat.Match(platform, arg); ok {
+			fmt.Fprintf(stdout, "%s\t%s\n", arg, tool.ID)
+			matched = true
+		}
+	}
+	if matched {
+		return 0
+	}
+	return 1
 }
 
 func displayOrDash(v string) string {

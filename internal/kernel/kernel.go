@@ -140,6 +140,17 @@ func (m *Manager) printf(format string, args ...any) {
 	fmt.Fprintf(m.Out, format, args...)
 }
 
+func (m *Manager) runCapture(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := m.Env.Exec.Run(ctx, name, args...)
+	if out != "" {
+		fmt.Fprint(m.Out, out)
+		if !strings.HasSuffix(out, "\n") {
+			fmt.Fprintln(m.Out)
+		}
+	}
+	return out, err
+}
+
 func (m *Manager) run(ctx context.Context, name string, args ...string) error {
 	_, err := m.runCapture(ctx, name, args...)
 	if err != nil {

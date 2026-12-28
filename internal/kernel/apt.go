@@ -31,11 +31,8 @@ func (m *Manager) installApt(ctx context.Context, tool catalog.Tool) error {
 	if err != nil {
 		return err
 	}
-	if err := m.ensureAptIndex(ctx); err != nil {
-		return err
-	}
 	m.printf("==> Installing %s via APT (%s)...\n", tool.Cmd, pkg)
-	if err := m.runPrivStream(ctx, "apt", "install", "-y", pkg); err != nil {
+	if err := m.aptInstallPackages(ctx, pkg); err != nil {
 		return fmt.Errorf("apt install failed for %s: %w", tool.Cmd, err)
 	}
 	return m.verifyAndRecord(ctx, tool, "system")
@@ -46,11 +43,8 @@ func (m *Manager) updateApt(ctx context.Context, tool catalog.Tool) error {
 	if err != nil {
 		return err
 	}
-	if err := m.ensureAptIndex(ctx); err != nil {
-		return err
-	}
 	m.printf("==> Upgrading %s via APT (%s)...\n", tool.Cmd, pkg)
-	if err := m.runPrivStream(ctx, "apt", "install", "--only-upgrade", "-y", pkg); err != nil {
+	if err := m.aptUpgradePackages(ctx, pkg); err != nil {
 		return fmt.Errorf("apt upgrade failed for %s: %w", tool.Cmd, err)
 	}
 	return m.verifyAndRecord(ctx, tool, "system")

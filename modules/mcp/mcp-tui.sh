@@ -60,6 +60,7 @@ fi
 # ==============================================================================
 # STATE & CACHED DATA
 # ==============================================================================
+_ZENFORGE_DEFAULT_URL="https://zenforge-mcp.memozen.app/mcp"
 declare -a CLIENT_KEYS=("opencode" "agy" "claude" "codex" "cursor")
 declare -a CLIENT_NAMES=("OpenCode" "Antigravity" "Claude Code" "Codex CLI" "Cursor IDE")
 declare -a CLIENT_STATUSES=()
@@ -408,7 +409,7 @@ _mcp_tui_add_preset_flow() {
       ;;
 
     zenforge)
-      local default_url="https://zenforge-mcp.memozen.app/mcp"
+      local default_url="$_ZENFORGE_DEFAULT_URL"
       local val_url="" val_token=""
       if ! _tui_modal_input "STEP 1/3: ZENFORGE MCP URL" "Remote Streamable HTTP endpoint URL:" "$default_url" 0 "[Enter] Confirm   [Backspace] Edit   [Esc] Cancel" val_url; then
         _set_flash "Configuration wizard cancelled." "${_TUI_YELLOW}"
@@ -518,7 +519,7 @@ _mcp_tui_toggle_zenforge() {
     return 0
   fi
 
-  local default_url="https://zenforge-mcp.memozen.app/mcp"
+  local default_url="$_ZENFORGE_DEFAULT_URL"
   local val_url="" val_token=""
   if ! _tui_modal_input "STEP 1/2: ZENFORGE MCP URL" "Remote Streamable HTTP endpoint URL:" "$default_url" 0 "[Enter] Confirm   [Backspace] Edit   [Esc] Cancel" val_url; then
     _set_flash "Configuration wizard cancelled." "${_TUI_YELLOW}"

@@ -12,8 +12,8 @@ func (m *Manager) ensureAptIndex(ctx context.Context) error {
 	if m.aptUpdated {
 		return nil
 	}
-	m.printf("==> Updating package index (sudo apt update)...\n")
-	if err := m.run(ctx, "sudo", "apt", "update"); err != nil {
+	m.printf("==> Updating package index (apt update)...\n")
+	if err := m.runPriv(ctx, "apt", "update"); err != nil {
 		return fmt.Errorf("apt package index update failed: %w", err)
 	}
 	m.aptUpdated = true
@@ -36,7 +36,7 @@ func (m *Manager) installApt(ctx context.Context, tool catalog.Tool) error {
 		return err
 	}
 	m.printf("==> Installing %s via APT (%s)...\n", tool.Cmd, pkg)
-	if err := m.run(ctx, "sudo", "apt", "install", "-y", pkg); err != nil {
+	if err := m.runPriv(ctx, "apt", "install", "-y", pkg); err != nil {
 		return fmt.Errorf("apt install failed for %s: %w", tool.Cmd, err)
 	}
 	probe, err := m.verifyInstalled(ctx, tool)
@@ -55,7 +55,7 @@ func (m *Manager) updateApt(ctx context.Context, tool catalog.Tool) error {
 		return err
 	}
 	m.printf("==> Upgrading %s via APT (%s)...\n", tool.Cmd, pkg)
-	if err := m.run(ctx, "sudo", "apt", "install", "--only-upgrade", "-y", pkg); err != nil {
+	if err := m.runPriv(ctx, "apt", "install", "--only-upgrade", "-y", pkg); err != nil {
 		return fmt.Errorf("apt upgrade failed for %s: %w", tool.Cmd, err)
 	}
 	probe, err := m.verifyInstalled(ctx, tool)
@@ -71,7 +71,7 @@ func (m *Manager) removeApt(ctx context.Context, tool catalog.Tool) error {
 		return err
 	}
 	m.printf("==> Removing %s via APT (%s)...\n", tool.Cmd, pkg)
-	if err := m.run(ctx, "sudo", "apt", "remove", "-y", pkg); err != nil {
+	if err := m.runPriv(ctx, "apt", "remove", "-y", pkg); err != nil {
 		return fmt.Errorf("apt remove failed for %s: %w", tool.Cmd, err)
 	}
 	data, err := m.loadData()

@@ -199,13 +199,7 @@ func Run(opts Options) error {
 		}
 		if m.execFn == nil {
 			m.execFn = func(args []string) tea.Cmd {
-				act := m.action
-				toolName := m.currentToolName()
-				cmd := exec.Command(exe, args...)
-				cmd.Env = os.Environ()
-				return tea.ExecProcess(cmd, func(err error) tea.Msg {
-					return execDoneMsg{action: act, tool: toolName, err: err}
-				})
+				return makeExecCmd(exe, m.action, m.currentToolName(), args)
 			}
 		}
 		if m.streamFn == nil && opts.Exec == nil {
@@ -220,9 +214,23 @@ func Run(opts Options) error {
 	if m.sudoPreflightFn == nil {
 		m.sudoPreflightFn = execSudoPreflightCmd
 	}
+	defer func() {
+		if m.logCancel != nil {
+			m.logCancel()
+			m.logCancel = nil
+		}
+	}()
 	program := tea.NewProgram(m, tea.WithAltScreen())
 	_, err = program.Run()
 	return err
+}
+
+func makeExecCmd(exe string, act action, toolName string, args []string) tea.Cmd {
+	cmd := exec.Command(exe, args...)
+	cmd.Env = os.Environ()
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return execDoneMsg{action: act, tool: toolName, err: err}
+	})
 }
 
 func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
@@ -240,12 +248,16 @@ func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
 	return m
 }
 
+const perToolProbeTimeout = 5 * time.Second
+
 func (m *model) refresh() {
-	ctx := context.Background()
 	tools := m.manager.Catalog.ForPlatform(m.platform)
 	rows := make([]row, 0, len(tools))
 	for _, tool := range tools {
-		rows = append(rows, row{tool: tool, probe: m.manager.Probe(ctx, tool)})
+		ctx, cancel := context.WithTimeout(context.Background(), perToolProbeTimeout)
+		probe := m.manager.Probe(ctx, tool)
+		cancel()
+		rows = append(rows, row{tool: tool, probe: probe})
 	}
 	m.rows = rows
 	if m.cursor >= len(m.rows) {
@@ -280,15 +292,19 @@ func (m *model) isMasterDetail() bool {
 	return m.tier() != tierSingle
 }
 
+func (m *model) hasValidCursor() bool {
+	return m.cursor >= 0 && m.cursor < len(m.rows)
+}
+
 func (m *model) currentToolName() string {
-	if m.cursor >= 0 && m.cursor < len(m.rows) {
+	if m.hasValidCursor() {
 		return m.rows[m.cursor].tool.Cmd
 	}
 	return ""
 }
 
 func actionEnabled(tool catalog.Tool, probe kernel.ProbeResult, a action) (bool, string) {
-	if tool.Method == "manual" {
+	if tool.IsManual() {
 		return false, "manual install only"
 	}
 	if probe.Error != "" {
@@ -1080,50 +1096,38 @@ func (m *model) renderTopBar(totalW int) string {
 		if withEnv {
 			parts = append(parts, dimStyle.Render(envLabel))
 		}
-		if verbose {
-			if installed > 0 {
-				parts = append(parts, okStyle.Render(fmt.Sprintf("● %d installed", installed)))
-			}
-			if missing > 0 {
-				parts = append(parts, warnStyle.Render(fmt.Sprintf("○ %d missing", missing)))
-			}
-			if manual > 0 {
-				parts = append(parts, infoStyle.Render(fmt.Sprintf("◆ %d manual", manual)))
-			}
-			if errored > 0 {
-				parts = append(parts, errStyle.Render(fmt.Sprintf("✗ %d error", errored)))
-			}
-			return strings.Join(parts, sep)
+		type counter struct {
+			n     int
+			icon  string
+			label string
+			style lipgloss.Style
 		}
+		counters := []counter{
+			{installed, "●", "installed", okStyle},
+			{missing, "○", "missing", warnStyle},
+			{manual, "◆", "manual", infoStyle},
+			{errored, "✗", "error", errStyle},
+		}
+		joiner := " "
 		if withEnv {
-			if installed > 0 {
-				parts = append(parts, okStyle.Render(fmt.Sprintf("● %d", installed)))
+			joiner = sep
+		}
+		for _, c := range counters {
+			if c.n <= 0 {
+				continue
 			}
-			if missing > 0 {
-				parts = append(parts, warnStyle.Render(fmt.Sprintf("○ %d", missing)))
+			var text string
+			switch {
+			case verbose:
+				text = fmt.Sprintf("%s %d %s", c.icon, c.n, c.label)
+			case withEnv:
+				text = fmt.Sprintf("%s %d", c.icon, c.n)
+			default:
+				text = fmt.Sprintf("%s%d", c.icon, c.n)
 			}
-			if manual > 0 {
-				parts = append(parts, infoStyle.Render(fmt.Sprintf("◆ %d", manual)))
-			}
-			if errored > 0 {
-				parts = append(parts, errStyle.Render(fmt.Sprintf("✗ %d", errored)))
-			}
-			return strings.Join(parts, sep)
+			parts = append(parts, c.style.Render(text))
 		}
-		var compact []string
-		if installed > 0 {
-			compact = append(compact, okStyle.Render(fmt.Sprintf("●%d", installed)))
-		}
-		if missing > 0 {
-			compact = append(compact, warnStyle.Render(fmt.Sprintf("○%d", missing)))
-		}
-		if manual > 0 {
-			compact = append(compact, infoStyle.Render(fmt.Sprintf("◆%d", manual)))
-		}
-		if errored > 0 {
-			compact = append(compact, errStyle.Render(fmt.Sprintf("✗%d", errored)))
-		}
-		return strings.Join(compact, " ")
+		return strings.Join(parts, joiner)
 	}
 
 	candidates := []struct {
@@ -1293,7 +1297,6 @@ func (m *model) measureSplitWidths(tier layoutTier, budgetW int) (leftInner, rig
 		// In compact split (62..95), use available room up to 52 cols to minimize wrapping.
 		rightInner = maxRight
 	}
-	_ = stateFullW
 	return leftInner, rightInner
 }
 
@@ -1332,7 +1335,7 @@ func (m *model) viewSplit() string {
 
 	var detailLines, bottomLines, cardLines []string
 	usePinnedSplit := true
-	if len(m.rows) == 0 {
+	if !m.hasValidCursor() {
 		cardLines = []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", rightInner))}
 		usePinnedSplit = false
 	} else {
@@ -1380,7 +1383,7 @@ func (m *model) viewSplit() string {
 	} else {
 		rightBody = m.composeRightBody(usePinnedSplit, detailLines, bottomLines, cardLines, rightInner, innerH)
 	}
-	rightTitle, rightBorder, rightTitleSt, fullFtr, medFtr, shortFtr := m.rightPaneChrome()
+	rightTitle, rightBorder, rightTitleSt, fullFtr, medFtr, shortFtr := m.screenChrome("[2]")
 	rightPane := renderBox(rightTitle, rightBadge, rightBody, rightInner, innerH, rightBorder, rightTitleSt)
 
 	totalBoxW := (leftInner + 4) + (rightInner + 4)
@@ -1395,25 +1398,59 @@ func (m *model) viewSplit() string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) rightPaneChrome() (title string, borderSt, titleSt lipgloss.Style, fullFtr, medFtr, shortFtr string) {
-	if len(m.rows) == 0 {
-		return "[2] Detail", dimBorderChr, inactiveHdrStyle,
+func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lipgloss.Style, fullFtr, medFtr, shortFtr string) {
+	p := ""
+	if prefix != "" {
+		p = prefix + " "
+	}
+	if m.screen == screenLog {
+		if m.logRunning {
+			return p + "Running: " + m.logTool, focusBorderChr, titleStyle,
+				"↑/k ↓/j Scroll · g/G Top/End · Ctrl+C Cancel",
+				"↑↓ Scroll · g/G · Ctrl+C Cancel",
+				"↑↓ · ^C Cancel"
+		}
+		if m.logErr != nil {
+			return p + "Failed: " + m.logTool, dangerBorderChr, errStyle.Bold(true),
+				"↑/k ↓/j Scroll · Enter/Esc Return",
+				"↑↓ Scroll · ⏎/Esc Return",
+				"⏎/Esc Return"
+		}
+		return p + "Done: " + m.logTool, okBorderChr, okStyle.Bold(true),
+			"↑/k ↓/j Scroll · Enter/Esc Return",
+			"↑↓ Scroll · ⏎/Esc Return",
+			"⏎/Esc Return"
+	}
+	if prefix == "" && m.screen == screenList {
+		return "Tools", focusBorderChr, titleStyle,
+			"↑/k ↓/j Move · Enter Actions · r Refresh · q Quit",
+			"↑↓ Move · ⏎ Actions · r Refresh · q Quit",
+			"↑↓ · ⏎ Actions · r · q"
+	}
+	if !m.hasValidCursor() {
+		return p + "Detail", dimBorderChr, inactiveHdrStyle,
 			"r Refresh · q/Esc Quit", "r Refresh · q Quit", "r · q"
 	}
-	cmd := m.rows[m.cursor].tool.Cmd
+	cmd := m.currentToolName()
 	switch m.screen {
 	case screenList:
-		return "[2] Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
+		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
 			"↑/k ↓/j Move · Enter/→ Lock · Tab Pane · r Refresh · q Quit",
 			"↑↓ Move · Enter/→ Lock · r Refresh · q Quit",
 			"↑↓ · ⏎/→ Lock · r · q"
 	case screenActions:
-		return "[2] Locked: " + cmd, focusBorderChr, titleStyle,
+		if prefix == "" {
+			return "Detail: " + cmd, focusBorderChr, titleStyle,
+				"↑/k ↓/j Action · Enter Select · Esc/← Back",
+				"↑↓ Action · ⏎ Select · Esc/← Back",
+				"↑↓ · ⏎ · Esc"
+		}
+		return p + "Locked: " + cmd, focusBorderChr, titleStyle,
 			"↑/k ↓/j Action · Enter Select · Esc/← Unlock · Tab Pane",
 			"↑↓ Action · Enter Select · Esc/← Unlock",
 			"↑↓ · ⏎ Select · Esc/←"
 	case screenScope:
-		return "[2] Scope: " + cmd, focusBorderChr, titleStyle,
+		return p + "Scope: " + cmd, focusBorderChr, titleStyle,
 			"↑/↓ Scope · Enter Confirm · Esc/← Back",
 			"↑↓ Scope · Enter · Esc/← Back",
 			"↑↓ · ⏎ · Esc"
@@ -1424,29 +1461,12 @@ func (m *model) rightPaneChrome() (title string, borderSt, titleSt lipgloss.Styl
 			border = dangerBorderChr
 			tStyle = errStyle.Bold(true)
 		}
-		return "[2] Confirm: " + cmd, border, tStyle,
+		return p + "Confirm: " + cmd, border, tStyle,
 			"Enter Execute · Esc/← Back",
 			"Enter Execute · Esc/← Back",
 			"⏎ Run · Esc"
-	case screenLog:
-		if m.logRunning {
-			return "[2] Running: " + m.logTool, focusBorderChr, titleStyle,
-				"↑/k ↓/j Scroll · g/G Top/End · Ctrl+C Cancel",
-				"↑↓ Scroll · g/G · Ctrl+C Cancel",
-				"↑↓ · ^C Cancel"
-		}
-		if m.logErr != nil {
-			return "[2] Failed: " + m.logTool, dangerBorderChr, errStyle.Bold(true),
-				"↑/k ↓/j Scroll · Enter/Esc Return",
-				"↑↓ Scroll · ⏎/Esc Return",
-				"⏎/Esc Return"
-		}
-		return "[2] Done: " + m.logTool, okBorderChr, okStyle.Bold(true),
-			"↑/k ↓/j Scroll · Enter/Esc Return",
-			"↑↓ Scroll · ⏎/Esc Return",
-			"⏎/Esc Return"
 	default:
-		return "[2] Detail: " + cmd, dimBorderChr, inactiveHdrStyle, "", "", ""
+		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle, "", "", ""
 	}
 }
 
@@ -1729,6 +1749,9 @@ func (m *model) buildActionMenuLines(item row, focused bool, innerW int) []strin
 }
 
 func (m *model) buildScopePickerLines(innerW int) []string {
+	if !m.hasValidCursor() {
+		return nil
+	}
 	tool := m.rows[m.cursor].tool
 	var lines []string
 	for _, seg := range wrapText(fmt.Sprintf("Select winget scope for %s (%s)", tool.Cmd, tool.Pkg), innerW, 2) {
@@ -1752,6 +1775,9 @@ func (m *model) buildScopePickerLines(innerW int) []string {
 }
 
 func (m *model) buildConfirmLines(innerW int) []string {
+	if !m.hasValidCursor() {
+		return nil
+	}
 	item := m.rows[m.cursor]
 	tool := item.tool
 	target := tool.Target
@@ -1792,86 +1818,44 @@ func (m *model) viewSinglePane() string {
 	totalBoxW := innerW + 4
 
 	var body []string
-	var badge, boxTitle, fullFtr, medFtr, shortFtr string
-	borderSt, titleSt := focusBorderChr, titleStyle
+	var badge string
+	boxTitle, borderSt, titleSt, fullFtr, medFtr, shortFtr := m.screenChrome("")
 
+	var innerH int
 	switch m.screen {
 	case screenList:
-		boxTitle = "Tools"
 		naturalH := maxInt(1, len(m.rows))
 		if len(m.rows) > 0 && innerW >= 24 {
 			naturalH += 2
 		}
-		innerH := m.computeInnerHeight(naturalH)
+		innerH = m.computeInnerHeight(naturalH)
 		body, badge = m.buildSingleListLines(innerW, innerH)
-		fullFtr = "↑/k ↓/j Move · Enter Actions · r Refresh · q Quit"
-		medFtr = "↑↓ Move · ⏎ Actions · r Refresh · q Quit"
-		shortFtr = "↑↓ · ⏎ Actions · r · q"
-		box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
-		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	case screenActions:
+		if !m.hasValidCursor() {
+			innerH = m.computeInnerHeight(1)
+			body = []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", innerW))}
+			break
+		}
 		item := m.rows[m.cursor]
-		boxTitle = "Detail: " + item.tool.Cmd
 		detail := m.buildDetailLines(item, innerW)
 		focused := firstEnabledAction(item.tool, item.probe) >= 0
 		acts := m.buildActionMenuLines(item, focused, innerW)
-		innerH := m.computeInnerHeight(len(detail) + 1 + len(acts))
+		innerH = m.computeInnerHeight(len(detail) + 1 + len(acts))
 		body = m.composeRightBody(true, detail, acts, nil, innerW, innerH)
-		fullFtr = "↑/k ↓/j Action · Enter Select · Esc/← Back"
-		medFtr = "↑↓ Action · ⏎ Select · Esc/← Back"
-		shortFtr = "↑↓ · ⏎ · Esc"
-		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
-		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	case screenScope:
-		boxTitle = "Scope: " + m.currentToolName()
 		cards := m.buildScopePickerLines(innerW)
-		innerH := m.computeInnerHeight(len(cards))
+		innerH = m.computeInnerHeight(len(cards))
 		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
-		fullFtr = "↑/↓ Choose · Enter Confirm · Esc/← Back"
-		medFtr = "↑↓ Scope · ⏎ · Esc"
-		shortFtr = "↑↓ · ⏎ · Esc"
-		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
-		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	case screenLog:
-		if m.logRunning {
-			boxTitle = "Running: " + m.logTool
-			fullFtr = "↑/k ↓/j Scroll · g/G Top/End · Ctrl+C Cancel"
-			medFtr = "↑↓ Scroll · g/G · Ctrl+C Cancel"
-			shortFtr = "↑↓ · ^C Cancel"
-		} else if m.logErr != nil {
-			boxTitle = "Failed: " + m.logTool
-			borderSt = dangerBorderChr
-			titleSt = errStyle.Bold(true)
-			fullFtr = "↑/k ↓/j Scroll · Enter/Esc Return"
-			medFtr = "↑↓ Scroll · ⏎/Esc Return"
-			shortFtr = "⏎/Esc Return"
-		} else {
-			boxTitle = "Done: " + m.logTool
-			borderSt = okBorderChr
-			titleSt = okStyle.Bold(true)
-			fullFtr = "↑/k ↓/j Scroll · Enter/Esc Return"
-			medFtr = "↑↓ Scroll · ⏎/Esc Return"
-			shortFtr = "⏎/Esc Return"
-		}
-		innerH := m.computeInnerHeight(maxInt(8, len(m.logBuf.displayLines())+2))
+		innerH = m.computeInnerHeight(maxInt(8, len(m.logBuf.displayLines())+2))
 		body, badge = m.buildLogPaneLines(innerW, innerH)
-		box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
-		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	default: // screenConfirm
-		boxTitle = "Confirm: " + m.currentToolName()
-		if m.action == actionRemove {
-			borderSt = dangerBorderChr
-			titleSt = errStyle.Bold(true)
-		}
 		cards := m.buildConfirmLines(innerW)
-		innerH := m.computeInnerHeight(len(cards))
+		innerH = m.computeInnerHeight(len(cards))
 		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
-		fullFtr = "Enter Execute · Esc/← Back"
-		medFtr = "⏎ Execute · Esc/← Back"
-		shortFtr = "⏎ Run · Esc"
-		box := renderBox(boxTitle, "", body, innerW, innerH, borderSt, titleSt)
-		return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	}
+	box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
+	return m.assembleSingleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 }
 
 func (m *model) assembleSingleFrame(totalBoxW int, box, fullFtr, medFtr, shortFtr string) string {

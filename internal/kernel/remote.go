@@ -85,11 +85,37 @@ func (m *Manager) removeRemote(ctx context.Context, tool catalog.Tool) error {
 	return m.saveData(data)
 }
 
-func (m *Manager) download(ctx context.Context, urlStr, dest string) error {
-	client := m.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
+const maxRemoteAssetBytes int64 = 512 << 20 // 512 MiB
+
+func rejectNonHTTPSRedirect(req *http.Request, via []*http.Request) error {
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing redirect to non-https URL: %s", req.URL.String())
 	}
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	return nil
+}
+
+func httpClientWithHTTPSRedirects(base *http.Client, defaultTimeout time.Duration) *http.Client {
+	var client http.Client
+	if base != nil {
+		client = *base
+	} else {
+		client = http.Client{Timeout: defaultTimeout}
+	}
+	if client.CheckRedirect == nil {
+		client.CheckRedirect = rejectNonHTTPSRedirect
+	}
+	return &client
+}
+
+func (m *Manager) download(ctx context.Context, urlStr, dest string) error {
+	parsed, err := url.Parse(urlStr)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return fmt.Errorf("remote download requires https:// URL: %s", urlStr)
+	}
+	client := httpClientWithHTTPSRedirects(m.HTTPClient, 2*time.Minute)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return err
@@ -106,11 +132,30 @@ func (m *Manager) download(ctx context.Context, urlStr, dest string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxRemoteAssetBytes+1))
+	if err != nil {
 		_ = f.Close()
 		return err
 	}
+	if n > maxRemoteAssetBytes {
+		_ = f.Close()
+		return fmt.Errorf("download %s exceeded maximum allowed size (%d bytes)", urlStr, maxRemoteAssetBytes)
+	}
 	return f.Close()
+}
+
+func compareSHA256(sum []byte, expected string) error {
+	actual := hex.EncodeToString(sum)
+	want := strings.ToLower(strings.TrimSpace(expected))
+	if !strings.EqualFold(actual, want) {
+		return fmt.Errorf("expected %s, got %s", want, actual)
+	}
+	return nil
+}
+
+func verifySHA256Bytes(data []byte, expected string) error {
+	sum := sha256.Sum256(data)
+	return compareSHA256(sum[:], expected)
 }
 
 func verifySHA256(filePath, expected string) error {
@@ -123,12 +168,7 @@ func verifySHA256(filePath, expected string) error {
 	if _, err := io.Copy(h, f); err != nil {
 		return err
 	}
-	actual := hex.EncodeToString(h.Sum(nil))
-	want := strings.ToLower(strings.TrimSpace(expected))
-	if !strings.EqualFold(actual, want) {
-		return fmt.Errorf("expected %s, got %s", want, actual)
-	}
-	return nil
+	return compareSHA256(h.Sum(nil), expected)
 }
 
 func (m *Manager) runRemoteScript(ctx context.Context, tool catalog.Tool, artifact string) error {
@@ -177,83 +217,45 @@ func archiveKind(rawURL string) string {
 }
 
 func installRemoteBinary(artifact, urlStr, target string, tool catalog.Tool) error {
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("create target directory for %s: %w", tool.Cmd, err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".zencli-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp target for %s: %w", tool.Cmd, err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
 	targetBase := filepath.Base(target)
 	candidates := []string{tool.Cmd, targetBase}
 	if strings.HasSuffix(strings.ToLower(targetBase), ".exe") {
 		candidates = append(candidates, tool.Cmd+".exe")
 	}
-
-	writeFrom := func(src io.Reader) error {
-		if _, err := io.Copy(tmp, src); err != nil {
+	return writeAtomicFile(target, 0o755, func(tmp *os.File) error {
+		writeFrom := func(src io.Reader) error {
+			_, err := io.Copy(tmp, src)
 			return err
 		}
-		return nil
-	}
-
-	switch archiveKind(urlStr) {
-	case "tar.gz":
-		found, err := copyTarGzMatch(artifact, candidates, writeFrom)
-		if err != nil {
-			_ = tmp.Close()
+		switch archiveKind(urlStr) {
+		case "tar.gz":
+			found, err := copyTarGzMatch(artifact, candidates, writeFrom)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("binary %q not found in tar.gz archive for %s", tool.Cmd, tool.Cmd)
+			}
+			return nil
+		case "zip":
+			found, err := copyZipMatch(artifact, candidates, writeFrom)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("binary %q not found in zip archive for %s", tool.Cmd, tool.Cmd)
+			}
+			return nil
+		default:
+			f, err := os.Open(artifact)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(tmp, f)
 			return err
 		}
-		if !found {
-			_ = tmp.Close()
-			return fmt.Errorf("binary %q not found in tar.gz archive for %s", tool.Cmd, tool.Cmd)
-		}
-	case "zip":
-		found, err := copyZipMatch(artifact, candidates, writeFrom)
-		if err != nil {
-			_ = tmp.Close()
-			return err
-		}
-		if !found {
-			_ = tmp.Close()
-			return fmt.Errorf("binary %q not found in zip archive for %s", tool.Cmd, tool.Cmd)
-		}
-	default:
-		f, err := os.Open(artifact)
-		if err != nil {
-			_ = tmp.Close()
-			return err
-		}
-		_, copyErr := io.Copy(tmp, f)
-		closeErr := f.Close()
-		if copyErr != nil {
-			_ = tmp.Close()
-			return copyErr
-		}
-		if closeErr != nil {
-			_ = tmp.Close()
-			return closeErr
-		}
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return fmt.Errorf("install binary to %s: %w", target, err)
-	}
-	cleanup = false
-	return nil
+	})
 }
 
 func matchesCandidate(name string, candidates []string) bool {

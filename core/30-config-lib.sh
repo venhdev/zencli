@@ -35,8 +35,12 @@ conf() {
   k="${k#conf }"
   k="${k# }"
 
+  local base_key
   for f in "$zen_root"/core/*.sh "$zen_root"/modules/*/*.sh "$HOME"/bin/*.sh; do
-    [[ -e $f ]] && m[$(basename "$f" .sh)]="$f"
+    [[ -e $f ]] || continue
+    base_key="${f##*/}"
+    base_key="${base_key%.sh}"
+    [[ -z ${m[$base_key]+x} ]] && m[$base_key]="$f"
   done
 
   if [[ -z $k ]]; then
@@ -67,5 +71,7 @@ conf() {
     return 1
   }
 
-  "$EDITOR" "${m[$k]}"
+  local -a _ed
+  read -r -a _ed <<< "${EDITOR:-vi}"
+  "${_ed[@]}" "${m[$k]}"
 }

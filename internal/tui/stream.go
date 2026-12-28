@@ -168,11 +168,11 @@ func needsSudoPreflight(tool catalog.Tool, platform string, isAdmin bool) bool {
 	if isAdmin || platform == "windows" {
 		return false
 	}
-	return tool.Method == "apt" || tool.Method == "recipe"
+	return tool.NeedsSudoPreflight()
 }
 
 func isInteractiveScript(tool catalog.Tool) bool {
-	return tool.Method == "remote" && tool.Kind == "script"
+	return tool.IsInteractiveScript()
 }
 
 func hasCachedSudo() bool {

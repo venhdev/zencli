@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/venhdev/zencli/internal/catalog"
 	"github.com/venhdev/zencli/internal/kernel"
@@ -158,6 +160,9 @@ func formatState(probe kernel.ProbeResult) string {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	opts, rest, err := extractGlobal(args)
 	if err != nil {
 		fmt.Fprintln(stderr, "Error:", err)
@@ -184,7 +189,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 		}
-		if err := kernel.SelfUpdate(context.Background(), kernel.SelfUpdateOptions{
+		if err := kernel.SelfUpdate(ctx, kernel.SelfUpdateOptions{
 			CurrentVersion: version,
 			CheckOnly:      checkOnly,
 			Out:            stdout,
@@ -220,28 +225,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	case "list":
-		return runList(manager, env.Platform, stdout)
+		return runList(ctx, manager, env.Platform, stdout)
 	case "check":
 		all, _, targets, err := actionArgs(commandArgs)
 		if err != nil {
 			fmt.Fprintln(stderr, "Error:", err)
 			return 2
 		}
-		return runCheck(manager, env.Platform, all, targets, stdout, stderr)
-	case "install":
+		return runCheck(ctx, manager, env.Platform, all, targets, stdout, stderr)
+	case "install", "update":
 		all, scope, targets, err := actionArgs(commandArgs)
 		if err != nil {
 			fmt.Fprintln(stderr, "Error:", err)
 			return 2
 		}
-		return runAction(command, manager, env.Platform, all, scope, targets, stdout, stderr)
-	case "update":
-		all, scope, targets, err := actionArgs(commandArgs)
-		if err != nil {
-			fmt.Fprintln(stderr, "Error:", err)
-			return 2
-		}
-		return runAction(command, manager, env.Platform, all, scope, targets, stdout, stderr)
+		return runAction(ctx, command, manager, env.Platform, all, scope, targets, stdout, stderr)
 	case "remove", "rm":
 		all, scope, targets, err := actionArgs(commandArgs)
 		if err != nil {
@@ -252,7 +250,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "Error: remove requires explicit tool names")
 			return 2
 		}
-		return runAction("remove", manager, env.Platform, false, scope, targets, stdout, stderr)
+		return runAction(ctx, "remove", manager, env.Platform, false, scope, targets, stdout, stderr)
 	case "tui":
 		if err := tui.Run(tui.Options{
 			CatalogPath:  opts.catalogPath,
@@ -271,38 +269,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func runList(manager *kernel.Manager, platform string, out io.Writer) int {
-	ctx := context.Background()
+func displayOrDash(v string) string {
+	if v == "" {
+		return "-"
+	}
+	return v
+}
+
+func printProbeLine(out io.Writer, probe kernel.ProbeResult) {
+	fmt.Fprintf(out, "%-12s %-10s method=%-6s scope=%-10s version=%-12s path=%s\n",
+		probe.Tool.Cmd, formatState(probe), probe.Tool.Method,
+		displayOrDash(probe.Scope), displayOrDash(probe.Version), displayOrDash(probe.Path))
+}
+
+func runList(ctx context.Context, manager *kernel.Manager, platform string, out io.Writer) int {
 	for _, tool := range manager.Catalog.ForPlatform(platform) {
-		probe := manager.Probe(ctx, tool)
-		fmt.Fprintf(out, "%-12s %-10s method=%-6s scope=%-10s version=%-12s path=%s\n",
-			tool.Cmd, formatState(probe), tool.Method, scopeDisplay(probe), versionDisplay(probe), pathDisplay(probe))
+		printProbeLine(out, manager.Probe(ctx, tool))
 	}
 	return 0
 }
 
-func scopeDisplay(probe kernel.ProbeResult) string {
-	if probe.Scope == "" {
-		return "-"
-	}
-	return probe.Scope
-}
-
-func versionDisplay(probe kernel.ProbeResult) string {
-	if probe.Version == "" {
-		return "-"
-	}
-	return probe.Version
-}
-
-func pathDisplay(probe kernel.ProbeResult) string {
-	if probe.Path == "" {
-		return "-"
-	}
-	return probe.Path
-}
-
-func runCheck(manager *kernel.Manager, platform string, all bool, targets []string, out, errOut io.Writer) int {
+func runCheck(ctx context.Context, manager *kernel.Manager, platform string, all bool, targets []string, out, errOut io.Writer) int {
 	var tools []catalog.Tool
 	if all || len(targets) == 0 {
 		tools = manager.Catalog.ForPlatform(platform)
@@ -314,13 +301,10 @@ func runCheck(manager *kernel.Manager, platform string, all bool, targets []stri
 		}
 		tools = selected
 	}
-	ctx := context.Background()
 	rc := 0
 	for _, tool := range tools {
 		probe := manager.Probe(ctx, tool)
-		state := formatState(probe)
-		fmt.Fprintf(out, "%-12s %-10s method=%-6s scope=%-10s version=%-12s path=%s\n",
-			tool.Cmd, state, tool.Method, scopeDisplay(probe), versionDisplay(probe), pathDisplay(probe))
+		printProbeLine(out, probe)
 		if probe.Error != "" {
 			fmt.Fprintf(out, "  error: %s\n", probe.Error)
 			rc = 1
@@ -329,7 +313,7 @@ func runCheck(manager *kernel.Manager, platform string, all bool, targets []stri
 	return rc
 }
 
-func runAction(action string, manager *kernel.Manager, platform string, all bool, scope string, targets []string, out, errOut io.Writer) int {
+func runAction(ctx context.Context, action string, manager *kernel.Manager, platform string, all bool, scope string, targets []string, out, errOut io.Writer) int {
 	var tools []catalog.Tool
 	if all {
 		tools = manager.Catalog.ForPlatform(platform)
@@ -345,57 +329,40 @@ func runAction(action string, manager *kernel.Manager, platform string, all bool
 		}
 		tools = selected
 	}
-	ctx := context.Background()
 	rc := 0
 	for _, tool := range tools {
 		probe := manager.Probe(ctx, tool)
 		switch action {
 		case "install":
-			if tool.Method == "manual" {
-				if err := manager.Install(ctx, tool, scope); err != nil {
-					fmt.Fprintln(errOut, "Error:", err)
-					rc = 1
+			if !tool.IsManual() && probe.Installed {
+				if !all {
+					fmt.Fprintf(out, "%s is already installed (%s)\n", tool.Cmd, displayOrDash(probe.Version))
 				}
-				continue
-			}
-			if probe.Installed && !all {
-				fmt.Fprintf(out, "%s is already installed (%s)\n", tool.Cmd, versionDisplay(probe))
-				continue
-			}
-			if probe.Installed && all {
 				continue
 			}
 			if err := manager.Install(ctx, tool, scope); err != nil {
-				fmt.Fprintf(errOut, "Error: %v\n", err)
+				fmt.Fprintln(errOut, "Error:", err)
 				rc = 1
 			}
 		case "update":
-			if tool.Method == "manual" {
-				if all {
-					fmt.Fprintf(out, "[-] Skipping manual tool %s\n", tool.Cmd)
-					continue
-				}
-				if err := manager.Update(ctx, tool, scope); err != nil {
-					fmt.Fprintln(errOut, "Error:", err)
+			if tool.IsManual() && all {
+				fmt.Fprintf(out, "[-] Skipping manual tool %s\n", tool.Cmd)
+				continue
+			}
+			if !tool.IsManual() && !probe.Installed {
+				if !all {
+					fmt.Fprintf(errOut, "Error: %s is not installed; cannot update\n", tool.Cmd)
 					rc = 1
 				}
 				continue
 			}
-			if !probe.Installed {
-				if all {
-					continue
-				}
-				fmt.Fprintf(errOut, "Error: %s is not installed; cannot update\n", tool.Cmd)
-				rc = 1
-				continue
-			}
 			if err := manager.Update(ctx, tool, scope); err != nil {
-				fmt.Fprintf(errOut, "Error: %v\n", err)
+				fmt.Fprintln(errOut, "Error:", err)
 				rc = 1
 			}
 		case "remove":
 			if err := manager.Remove(ctx, tool, scope); err != nil {
-				fmt.Fprintf(errOut, "Error: %v\n", err)
+				fmt.Fprintln(errOut, "Error:", err)
 				rc = 1
 			}
 		}

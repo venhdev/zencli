@@ -308,7 +308,7 @@ c2f() {
   local tmp_dir
   tmp_dir="$(_get_zen_tmp_dir)"
   local tmp_file
-  tmp_file="$(mktemp "${tmp_dir}/cb.XXXXXX")"
+  tmp_file="$(mktemp "${tmp_dir}/cb.XXXXXX")" || { echo "❌ c2f: failed to create temp file." >&2; return 1; }
 
   printf '%s' "$content" > "$tmp_file"
 
@@ -533,7 +533,7 @@ EOF
   for s in "${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles" "${XDG_STATE_HOME:-$HOME/.local/state}/zen"; do
     if [[ -d "$s" && "$s" != "$dest_state" ]]; then
       mig_states+=("$s")
-      ((pending++))
+      pending=$((pending + 1))
     fi
   done
 
@@ -542,7 +542,7 @@ EOF
   for c in "${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles" "${XDG_CONFIG_HOME:-$HOME/.config}/zen"; do
     if [[ -d "$c" && "$c" != "$dest_config" ]]; then
       mig_configs+=("$c")
-      ((pending++))
+      pending=$((pending + 1))
     fi
   done
 
@@ -553,7 +553,7 @@ EOF
     current_git_includes="$(git config --global --get-all include.path 2>/dev/null || true)"
     if echo "$current_git_includes" | grep -qE '(zen|dotfiles)/\.gitconfig' && ! echo "$current_git_includes" | grep -Fxq "$dest_config/.gitconfig"; then
       mig_git_pending=1
-      ((pending++))
+      pending=$((pending + 1))
     fi
   fi
 
@@ -564,7 +564,7 @@ EOF
       if grep -qE '(# Load (dotfiles|zen|Zen)\b|/(dotfiles|zen)/core|/(dotfiles|zen)/local)' "$rc" 2>/dev/null; then
         if ! grep -qE "(\"|\')$dest_config(\"|\')" "$rc" 2>/dev/null; then
           mig_hooks+=("$rc")
-          ((pending++))
+          pending=$((pending + 1))
         fi
       fi
     fi
@@ -577,7 +577,7 @@ EOF
     tmux_target="$(readlink -f "$HOME/.tmux.conf" 2>/dev/null || true)"
     if [[ "$tmux_target" == *"/dotfiles/tmux/"* || "$tmux_target" == *"/zen/tmux/"* ]] && [[ "$tmux_target" != *"/zencli/tmux/"* ]]; then
       mig_symlinks+=("$HOME/.tmux.conf")
-      ((pending++))
+      pending=$((pending + 1))
     fi
   fi
 
@@ -638,36 +638,45 @@ EOF
   fi
 
   # Apply mode (and silent mode)
-  log_msg() {
-    [[ "$mode" != "silent" ]] && echo "$@"
-  }
+  local _mig_quiet=0
+  [[ "$mode" == "silent" ]] && _mig_quiet=1
 
   if (( pending == 0 )); then
-    log_msg "✔ All configurations and state directories are up to date. Nothing to migrate."
+    (( _mig_quiet )) || echo "✔ All configurations and state directories are up to date. Nothing to migrate."
     return 0
   fi
 
-  log_msg "==> Applying ZenCLI migrations ($pending items)..."
+  (( _mig_quiet )) || echo "==> Applying ZenCLI migrations ($pending items)..."
 
   # Apply MIG-001: State Directory Migration
   if (( ${#mig_states[@]} > 0 )); then
-    mkdir -p "$dest_state" 2>/dev/null || true
+    mkdir -p "$dest_state" || return 1
     for s in "${mig_states[@]}"; do
       if [[ -f "$s/commands.log" ]]; then
         if [[ ! -f "$dest_state/commands.log" ]]; then
-          mv "$s/commands.log" "$dest_state/commands.log" 2>/dev/null || true
-          log_msg "  ✔ Migrated commands.log to $dest_state/commands.log"
+          if mv "$s/commands.log" "$dest_state/commands.log"; then
+            (( _mig_quiet )) || echo "  ✔ Migrated commands.log to $dest_state/commands.log"
+          else
+            echo "  ✗ Failed to migrate commands.log from $s" >&2
+            continue
+          fi
         elif [[ -s "$s/commands.log" ]]; then
-          cat "$s/commands.log" >> "$dest_state/commands.log" 2>/dev/null || true
-          rm -f "$s/commands.log" 2>/dev/null || true
-          log_msg "  ✔ Merged legacy commands.log into $dest_state/commands.log"
+          if cat "$s/commands.log" >> "$dest_state/commands.log" && rm -f "$s/commands.log"; then
+            (( _mig_quiet )) || echo "  ✔ Merged legacy commands.log into $dest_state/commands.log"
+          else
+            echo "  ✗ Failed to merge legacy commands.log from $s" >&2
+            continue
+          fi
         fi
       fi
       if [[ -f "$s/.installed.json" && ! -f "$dest_state/.installed.json" ]]; then
-        mv "$s/.installed.json" "$dest_state/.installed.json" 2>/dev/null || true
+        mv "$s/.installed.json" "$dest_state/.installed.json" || { echo "  ✗ Failed to migrate .installed.json from $s" >&2; continue; }
       fi
-      rm -rf "$s" 2>/dev/null || true
-      log_msg "  ✔ Cleaned up legacy state directory: $s"
+      if rm -rf "$s"; then
+        (( _mig_quiet )) || echo "  ✔ Cleaned up legacy state directory: $s"
+      else
+        echo "  ✗ Failed to clean up legacy state directory: $s" >&2
+      fi
     done
   fi
 
@@ -675,23 +684,35 @@ EOF
   if (( ${#mig_configs[@]} > 0 )); then
     for c in "${mig_configs[@]}"; do
       if [[ ! -d "$dest_config" ]]; then
-        mv "$c" "$dest_config" 2>/dev/null || true
-        git -C "$dest_config" remote set-url origin "https://github.com/venhdev/zencli.git" 2>/dev/null || true
-        log_msg "  ✔ Renamed $c to $dest_config"
+        if mv "$c" "$dest_config"; then
+          git -C "$dest_config" remote set-url origin "https://github.com/venhdev/zencli.git" 2>/dev/null || true
+          (( _mig_quiet )) || echo "  ✔ Renamed $c to $dest_config"
+        else
+          echo "  ✗ Failed to rename $c to $dest_config" >&2
+        fi
       else
+        local _copy_ok=1
         for f in "$c/.installed.json" "$c/local/local.env"; do
           if [[ -f "$f" ]]; then
             local rel="${f#"$c/"}"
             local dest="$dest_config/$rel"
             if [[ ! -f "$dest" ]]; then
-              mkdir -p "$(dirname "$dest")" 2>/dev/null || true
-              cp -a "$f" "$dest" 2>/dev/null || true
-              log_msg "  ✔ Preserved $rel from $c"
+              if mkdir -p "$(dirname "$dest")" && cp -a "$f" "$dest"; then
+                (( _mig_quiet )) || echo "  ✔ Preserved $rel from $c"
+              else
+                echo "  ✗ Failed to preserve $rel from $c" >&2
+                _copy_ok=0
+              fi
             fi
           fi
         done
-        rm -rf "$c" 2>/dev/null || true
-        log_msg "  ✔ Cleaned up legacy config directory: $c"
+        if (( _copy_ok )); then
+          if rm -rf "$c"; then
+            (( _mig_quiet )) || echo "  ✔ Cleaned up legacy config directory: $c"
+          else
+            echo "  ✗ Failed to clean up legacy config directory: $c" >&2
+          fi
+        fi
       fi
     done
   fi
@@ -705,14 +726,16 @@ EOF
         git config --global --add include.path "$dest_config/.gitconfig"
       fi
     fi
-    log_msg "  ✔ Updated global Git config include.path to $dest_config/.gitconfig"
+    (( _mig_quiet )) || echo "  ✔ Updated global Git config include.path to $dest_config/.gitconfig"
   fi
 
   # Apply MIG-004: Shell Profile Hooks
   if (( ${#mig_hooks[@]} > 0 )); then
+    local _rc_tmp
     for rc in "${mig_hooks[@]}"; do
       if [[ -f "$rc" ]]; then
-        sed -E \
+        _rc_tmp="$(mktemp "${rc}.XXXXXX")" || { echo "  ✗ Failed to create temp file for $rc" >&2; continue; }
+        if sed -E \
           -e "s#ZEN=\"[^\"]*/\.config/(zen|dotfiles)\"#ZENCLI=\"$dest_config\"#g" \
           -e "s#DOTFILES=\"[^\"]*/\.config/(zen|dotfiles)\"#ZENCLI=\"$dest_config\"#g" \
           -e "s#ZENCLI=\"[^\"]*/\.config/(zen|dotfiles)\"#ZENCLI=\"$dest_config\"#g" \
@@ -721,8 +744,12 @@ EOF
           -e "s#unset _f (DOTFILES|ZEN|ZENCLI)\b#unset _f ZENCLI#g" \
           -e "s#\"\\\$HOME/\.config/(zen|dotfiles)\"#\"$dest_config\"#g" \
           -e "s#\# Load (Zen|dotfiles|ZenCLI)#\# Load ZenCLI#g" \
-          "$rc" > "$rc.tmp" && mv "$rc.tmp" "$rc"
-        log_msg "  ✔ Updated shell profile hook in $rc to point to $dest_config"
+          "$rc" > "$_rc_tmp" && mv "$_rc_tmp" "$rc"; then
+          (( _mig_quiet )) || echo "  ✔ Updated shell profile hook in $rc to point to $dest_config"
+        else
+          rm -f "$_rc_tmp"
+          echo "  ✗ Failed to update shell profile hook in $rc" >&2
+        fi
       fi
     done
   fi
@@ -732,12 +759,12 @@ EOF
     for l in "${mig_symlinks[@]}"; do
       if [[ "$l" == "$HOME/.tmux.conf" && -f "$dest_config/tmux/.tmux.conf" ]]; then
         ln -sf "$dest_config/tmux/.tmux.conf" "$HOME/.tmux.conf"
-        log_msg "  ✔ Relinked $l to $dest_config/tmux/.tmux.conf"
+        (( _mig_quiet )) || echo "  ✔ Relinked $l to $dest_config/tmux/.tmux.conf"
       fi
     done
   fi
 
-  log_msg "✔ Migration completed successfully."
+  (( _mig_quiet )) || echo "✔ Migration completed successfully."
   return 0
 }
 
@@ -1343,7 +1370,7 @@ _zen_cmd_sync() {
       if [[ -r "$_mod" ]]; then
         # shellcheck source=/dev/null
         . "$_mod"
-        ((mod_count++))
+        mod_count=$((mod_count + 1))
       fi
     done
   fi

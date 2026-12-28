@@ -198,13 +198,17 @@ func (e OSEnv) RenderTemplate(s string) string {
 	return replacer.Replace(s)
 }
 
+var (
+	percentEnvRe    = regexp.MustCompile(`%([^%]+)%`)
+	semverExtractRe = regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
+)
+
 // ExpandPath expands ~, $ENV, and %ENV% for a catalog target path.
 func (e OSEnv) ExpandPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	valueRe := regexp.MustCompile(`%([^%]+)%`)
-	expanded := valueRe.ReplaceAllStringFunc(p, func(token string) string {
+	expanded := percentEnvRe.ReplaceAllStringFunc(p, func(token string) string {
 		name := strings.Trim(token, "%")
 		if v := os.Getenv(name); v != "" {
 			return v
@@ -250,8 +254,7 @@ func (m *Manager) version(ctx context.Context, tool catalog.Tool, path string) (
 	}
 	args := fields[1:]
 	out, err := m.Env.Exec.Run(ctx, exe, args...)
-	re := regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
-	if match := re.FindStringSubmatch(out); len(match) > 1 {
+	if match := semverExtractRe.FindStringSubmatch(out); len(match) > 1 {
 		return match[1], nil
 	}
 	if err != nil {
@@ -325,6 +328,20 @@ func validateScopeValue(tool catalog.Tool, scope string) error {
 	return fmt.Errorf("invalid scope %q for %s; expected user or system", scope, tool.Cmd)
 }
 
+func (m *Manager) promptAndValidateScope(tool catalog.Tool, missingErr string) (string, error) {
+	if m.PromptScope == nil {
+		return "", errors.New(missingErr)
+	}
+	scope, err := m.PromptScope(tool)
+	if err != nil {
+		return "", err
+	}
+	if err := validateScopeValue(tool, scope); err != nil {
+		return "", err
+	}
+	return scope, nil
+}
+
 func (m *Manager) resolveInstallScope(tool catalog.Tool, override string) (string, error) {
 	if override != "" {
 		if err := validateScopeValue(tool, override); err != nil {
@@ -333,17 +350,7 @@ func (m *Manager) resolveInstallScope(tool catalog.Tool, override string) (strin
 		return override, nil
 	}
 	if tool.RequiresScopeChoice() {
-		if m.PromptScope != nil {
-			scope, err := m.PromptScope(tool)
-			if err != nil {
-				return "", err
-			}
-			if err := validateScopeValue(tool, scope); err != nil {
-				return "", err
-			}
-			return scope, nil
-		}
-		return "", fmt.Errorf("scope selection required for winget package %q; pass --scope user or --scope system", tool.Pkg)
+		return m.promptAndValidateScope(tool, fmt.Sprintf("scope selection required for winget package %q; pass --scope user or --scope system", tool.Pkg))
 	}
 	return tool.Scope, nil
 }
@@ -368,17 +375,62 @@ func (m *Manager) resolveExistingScope(tool catalog.Tool, data map[string]any, o
 	if !tool.RequiresScopeChoice() {
 		return tool.Scope, nil
 	}
-	if m.PromptScope != nil {
-		scope, err := m.PromptScope(tool)
-		if err != nil {
-			return "", err
-		}
-		if err := validateScopeValue(tool, scope); err != nil {
-			return "", err
-		}
-		return scope, nil
+	return m.promptAndValidateScope(tool, fmt.Sprintf("stored scope missing for winget package %q; pass --scope user or --scope system", tool.Pkg))
+}
+
+type providerOps struct {
+	install func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error
+	update  func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error
+	remove  func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error
+}
+
+var providerRegistry = map[string]providerOps{
+	"apt": {
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.installApt(ctx, tool) },
+		update:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.updateApt(ctx, tool) },
+		remove:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.removeApt(ctx, tool) },
+	},
+	"winget": {
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error {
+			return m.installWinget(ctx, tool, scope)
+		},
+		update: func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error {
+			return m.updateWinget(ctx, tool, scope)
+		},
+		remove: func(m *Manager, ctx context.Context, tool catalog.Tool, scope string) error {
+			return m.removeWinget(ctx, tool, scope)
+		},
+	},
+	"remote": {
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.installRemote(ctx, tool) },
+		update:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.updateRemote(ctx, tool) },
+		remove:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.removeRemote(ctx, tool) },
+	},
+	"recipe": {
+		install: func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.installRecipe(ctx, tool) },
+		update:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.updateRecipe(ctx, tool) },
+		remove:  func(m *Manager, ctx context.Context, tool catalog.Tool, _ string) error { return m.removeRecipe(ctx, tool) },
+	},
+	"manual": {
+		install: func(m *Manager, _ context.Context, tool catalog.Tool, _ string) error {
+			m.printf("Manual installation required for %s: %s\n", tool.Cmd, tool.Instructions)
+			return nil
+		},
+		update: func(_ *Manager, _ context.Context, tool catalog.Tool, _ string) error {
+			return fmt.Errorf("%w: %s has no update lifecycle: %s", ErrManualTool, tool.Cmd, tool.Instructions)
+		},
+		remove: func(_ *Manager, _ context.Context, tool catalog.Tool, _ string) error {
+			return fmt.Errorf("%w: %s has no remove lifecycle: %s", ErrManualTool, tool.Cmd, tool.Instructions)
+		},
+	},
+}
+
+func lookupProvider(tool catalog.Tool) (providerOps, error) {
+	ops, ok := providerRegistry[tool.Method]
+	if !ok {
+		return providerOps{}, fmt.Errorf("unsupported method %q for %s", tool.Method, tool.Cmd)
 	}
-	return "", fmt.Errorf("stored scope missing for winget package %q; pass --scope user or --scope system", tool.Pkg)
+	return ops, nil
 }
 
 // Install installs one catalog tool with its single configured method.
@@ -387,21 +439,11 @@ func (m *Manager) Install(ctx context.Context, tool catalog.Tool, scopeOverride 
 	if err != nil {
 		return err
 	}
-	switch tool.Method {
-	case "apt":
-		return m.installApt(ctx, tool)
-	case "winget":
-		return m.installWinget(ctx, tool, scope)
-	case "remote":
-		return m.installRemote(ctx, tool)
-	case "recipe":
-		return m.installRecipe(ctx, tool)
-	case "manual":
-		m.printf("Manual installation required for %s: %s\n", tool.Cmd, tool.Instructions)
-		return nil
-	default:
-		return fmt.Errorf("unsupported method %q for %s", tool.Method, tool.Cmd)
+	ops, err := lookupProvider(tool)
+	if err != nil {
+		return err
 	}
+	return ops.install(m, ctx, tool, scope)
 }
 
 // Update updates one installed catalog tool using its configured method and stored scope.
@@ -414,20 +456,11 @@ func (m *Manager) Update(ctx context.Context, tool catalog.Tool, scopeOverride s
 	if err != nil {
 		return err
 	}
-	switch tool.Method {
-	case "apt":
-		return m.updateApt(ctx, tool)
-	case "winget":
-		return m.updateWinget(ctx, tool, scope)
-	case "remote":
-		return m.updateRemote(ctx, tool)
-	case "recipe":
-		return m.updateRecipe(ctx, tool)
-	case "manual":
-		return fmt.Errorf("manual tool %s has no update lifecycle: %s", tool.Cmd, tool.Instructions)
-	default:
-		return fmt.Errorf("unsupported method %q for %s", tool.Method, tool.Cmd)
+	ops, err := lookupProvider(tool)
+	if err != nil {
+		return err
 	}
+	return ops.update(m, ctx, tool, scope)
 }
 
 // Remove removes one installed catalog tool using its configured method and stored scope.
@@ -440,20 +473,11 @@ func (m *Manager) Remove(ctx context.Context, tool catalog.Tool, scopeOverride s
 	if err != nil {
 		return err
 	}
-	switch tool.Method {
-	case "apt":
-		return m.removeApt(ctx, tool)
-	case "winget":
-		return m.removeWinget(ctx, tool, scope)
-	case "remote":
-		return m.removeRemote(ctx, tool)
-	case "recipe":
-		return m.removeRecipe(ctx, tool)
-	case "manual":
-		return fmt.Errorf("manual tool %s has no remove lifecycle: %s", tool.Cmd, tool.Instructions)
-	default:
-		return fmt.Errorf("unsupported method %q for %s", tool.Method, tool.Cmd)
+	ops, err := lookupProvider(tool)
+	if err != nil {
+		return err
 	}
+	return ops.remove(m, ctx, tool, scope)
 }
 
 var timeNow = time.Now

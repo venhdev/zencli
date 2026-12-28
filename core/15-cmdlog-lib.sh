@@ -17,10 +17,11 @@ _cmdlog_parse_records() {
   local file="$1"
   [[ -f $file ]] || return 0
 
-  local reverse_cmd="tac"
-  command -v tac &>/dev/null || reverse_cmd="awk '{a[i++]=\$0} END {for (j=i-1; j>=0; j--) print a[j]}'"
-
-  eval "$reverse_cmd" "$file" | while IFS= read -r line || [[ -n $line ]]; do
+  if command -v tac >/dev/null 2>&1; then
+    tac "$file"
+  else
+    awk '{a[i++]=$0} END {for (j=i-1; j>=0; j--) print a[j]}' "$file"
+  fi | while IFS= read -r line || [[ -n $line ]]; do
     if [[ $line =~ ^\[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\](.*)$ ]]; then
       local ts="${BASH_REMATCH[1]}"
       local rest="${BASH_REMATCH[2]}"
@@ -124,8 +125,12 @@ _cmdlog_clean() {
     tmp_dir="${TMPDIR:-/tmp}/zencli"
     [[ -d "$tmp_dir" ]] || mkdir -p "$tmp_dir" 2>/dev/null || true
   fi
-  tmp_file="$(mktemp "${tmp_dir}/cmdlog.XXXXXX")"
-  tail -n "$keep" "$file" > "$tmp_file" && mv "$tmp_file" "$file"
+  tmp_file="$(mktemp "${tmp_dir}/cmdlog.XXXXXX")" || { echo "❌ cmdlog clean: failed to create temp file." >&2; return 1; }
+  if ! tail -n "$keep" "$file" > "$tmp_file" || ! mv "$tmp_file" "$file"; then
+    rm -f "$tmp_file"
+    echo "❌ cmdlog clean: failed to truncate $file." >&2
+    return 1
+  fi
   echo "Cleaned log: kept latest $keep entries (was $total)."
 }
 
@@ -517,7 +522,14 @@ _cmdlog_tui_select() {
 
   # Hide cursor on TTY
   tput civis >/dev/tty 2>/dev/null || printf "\033[?25l" >/dev/tty
-  trap _cmdlog_tui_cleanup RETURN INT TERM
+  local _prev_int_trap _prev_term_trap _prev_ret_trap _restore_traps
+  _prev_int_trap="$(trap -p INT)"
+  _prev_term_trap="$(trap -p TERM)"
+  _prev_ret_trap="$(trap -p RETURN)"
+  _restore_traps="${_prev_int_trap:-trap - INT}; ${_prev_term_trap:-trap - TERM}; ${_prev_ret_trap:-trap - RETURN}"
+  trap "_cmdlog_tui_cleanup; $_restore_traps" RETURN
+  trap "_cmdlog_tui_cleanup; $_restore_traps; return 130" INT
+  trap "_cmdlog_tui_cleanup; $_restore_traps; return 143" TERM
 
   while true; do
     _cmdlog_tui_render_view "$prompt_title" "$search_mode" "$filter_query" "$cursor" "$max_cols" raw_entries filtered_indices

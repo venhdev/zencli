@@ -29,6 +29,7 @@ elif [[ -f "${BASH_SOURCE[0]%/*}/core/05-tui-lib.sh" ]]; then
 fi
 
 # Auto-detect shell RC target (Zsh on macOS/Linux vs standard Bash)
+RC_FILE=""
 if [[ -n "${DOTFILES_BASHRC:-}" ]]; then
   RC_FILE="$DOTFILES_BASHRC"
 elif [[ "${SHELL:-}" == *"zsh"* ]] || { is_darwin && [[ -f "$HOME/.zshrc" ]]; }; then
@@ -36,8 +37,6 @@ elif [[ "${SHELL:-}" == *"zsh"* ]] || { is_darwin && [[ -f "$HOME/.zshrc" ]]; };
 else
   RC_FILE="$HOME/.bashrc"
 fi
-BASHRC="$RC_FILE"
-MARKER="# Load Zen"
 
 # Parse CLI arguments
 OPT_ALL=0
@@ -102,13 +101,12 @@ _zencli_install_binary() {
   dest="$HOME/.local/bin/zencli"
   mkdir -p "$(dirname "$dest")" || return 1
   tmp="$(mktemp -d)" || return 1
+  trap 'rm -rf "$tmp"' RETURN
   if ! curl -fsSL --connect-timeout 10 --max-time 180 "$base/$asset" -o "$tmp/$asset"; then
-    rm -rf "$tmp"
     echo "Error: failed to download zencli binary from $base/$asset. Run 'make build' and set ZENCLI_BIN to install locally." >&2
     return 1
   fi
   if ! curl -fsSL --connect-timeout 10 --max-time 60 "$base/$asset.sha256" -o "$tmp/$asset.sha256"; then
-    rm -rf "$tmp"
     echo "Error: failed to download zencli checksum from $base/$asset.sha256. Run 'make build' and set ZENCLI_BIN to install locally." >&2
     return 1
   fi
@@ -119,20 +117,16 @@ _zencli_install_binary() {
     actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
   else
     echo "Error: sha256sum or shasum is required to verify the zencli binary." >&2
-    rm -rf "$tmp"
     return 1
   fi
   if [[ -z "$expected" || "$actual" != "$expected" ]]; then
     echo "Error: zencli binary checksum mismatch (expected ${expected:-none}, got ${actual:-none})." >&2
-    rm -rf "$tmp"
     return 1
   fi
   if ! install -m 755 "$tmp/$asset" "$dest"; then
     echo "Error: failed to install zencli binary to $dest. Run 'make build' and set ZENCLI_BIN to install locally." >&2
-    rm -rf "$tmp"
     return 1
   fi
-  rm -rf "$tmp"
   ZENCLI_BIN="$dest"
   echo "✔ Installed zencli binary: $dest"
   return 0
@@ -590,7 +584,7 @@ elif command -v claude >/dev/null 2>&1 || command -v opencode >/dev/null 2>&1 ||
   selected[5]=1
 fi
 
-GIT_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/.gitconfig"
+GIT_CONFIG_FILE="$DIR/.gitconfig"
 OLD_GIT_ALIASES_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/.gitconfig_aliases"
 if git config --global --get-all include.path 2>/dev/null | grep -Fxq "$GIT_CONFIG_FILE"; then
   selected[6]=1
@@ -846,20 +840,22 @@ fi
 # 4. Apply Configuration and Setup Symlinks
 mkdir -p "$DIR/local" "$DIR/enabled.d"
 
-# Write local.env
-cat > "$DIR/local/local.env.tmp" <<EOF
-# Machine-specific local configuration (managed by dotfiles install.sh)
+# Write local.env atomically
+_env_tmp="$(mktemp "$DIR/local/local.env.XXXXXX")"
+cat > "$_env_tmp" <<EOF
+# Machine-specific local configuration (managed by zencli install.sh)
 export DOTFILES_SSH_INIT="${ssh_init_val}"
 export DOTFILES_WIN_PATH="${win_path_val}"
 export CHROME_EXECUTABLE="${chrome_path_val}"
 $([[ -n "$tz_val" ]] && echo "export TZ=\"${tz_val}\"")
 EOF
-chmod 600 "$DIR/local/local.env.tmp"
-mv "$DIR/local/local.env.tmp" "$DIR/local/local.env"
+chmod 600 "$_env_tmp" && mv "$_env_tmp" "$DIR/local/local.env" || { rm -f "$_env_tmp"; exit 1; }
 
 # Manifest tracking arrays
 MANIFEST_SHELL_HOOKS=("$RC_FILE")
-MANIFEST_SYMLINKS=()
+MANIFEST_SYMLINK_LINKS=()
+MANIFEST_SYMLINK_TARGETS=()
+MANIFEST_SYMLINK_BACKUPS=()
 MANIFEST_GIT_INCLUDES=()
 MANIFEST_TERMINAL_CONFIGS=()
 
@@ -868,8 +864,9 @@ if [[ -n "$chrome_path_val" && -x "$chrome_path_val" ]]; then
   mkdir -p "$HOME/.local/bin"
   ln -sfn "$chrome_path_val" "$HOME/.local/bin/chrome"
   ln -sfn "$chrome_path_val" "$HOME/.local/bin/google-chrome"
-  MANIFEST_SYMLINKS+=("{\"link\": \"$HOME/.local/bin/chrome\", \"target\": \"$chrome_path_val\", \"backup\": null}")
-  MANIFEST_SYMLINKS+=("{\"link\": \"$HOME/.local/bin/google-chrome\", \"target\": \"$chrome_path_val\", \"backup\": null}")
+  MANIFEST_SYMLINK_LINKS+=("$HOME/.local/bin/chrome" "$HOME/.local/bin/google-chrome")
+  MANIFEST_SYMLINK_TARGETS+=("$chrome_path_val" "$chrome_path_val")
+  MANIFEST_SYMLINK_BACKUPS+=("" "")
 fi
 
 # Sync symlinks in enabled.d
@@ -883,9 +880,34 @@ rm -f "$DIR/enabled.d"/50-*.sh
 # 5. Update shell configuration ($RC_FILE)
 touch "$RC_FILE"
 
-# Clean legacy dotfiles or zen hooks
-if grep -Eq '# Load (dotfiles|zen|Zen|ZenCLI|zencli)' "$RC_FILE" 2>/dev/null; then
-  sed -E '/^# Load (dotfiles|zen|Zen|ZenCLI|zencli)$/,/^unset _(cfg|f) (DOTFILES|ZEN|ZENCLI)$/d' "$RC_FILE" > "$RC_FILE.tmp" && mv "$RC_FILE.tmp" "$RC_FILE"
+# Clean legacy dotfiles or zen hooks safely (only strip a complete begin..end block)
+_strip_zencli_rc_block() {
+  local rc="$1"
+  [[ -f "$rc" ]] || return 0
+  local tmp
+  tmp="$(mktemp "${rc}.XXXXXX")" || return 1
+  if awk '
+    /^# Load (dotfiles|zen|Zen|ZenCLI|zencli)$/ {
+      if (in_block) printf "%s", buf
+      in_block = 1; buf = $0 ORS; next
+    }
+    in_block {
+      buf = buf $0 ORS
+      if ($0 ~ /^unset _(cfg|f) (DOTFILES|ZEN|ZENCLI)$/) {
+        in_block = 0; buf = ""; next
+      }
+      next
+    }
+    { print }
+    END { if (in_block) printf "%s", buf }
+  ' "$rc" > "$tmp" && mv "$tmp" "$rc"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+if grep -Eq '^# Load (dotfiles|zen|Zen|ZenCLI|zencli)$' "$RC_FILE" 2>/dev/null; then
+  _strip_zencli_rc_block "$RC_FILE"
 fi
 
 cat >>"$RC_FILE" <<EOF
@@ -903,8 +925,6 @@ unset _f ZENCLI
 EOF
 
 # 6. Global Git Configuration
-GIT_CONFIG_FILE="$DIR/.gitconfig"
-OLD_GIT_ALIASES_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/.gitconfig_aliases"
 OLD_GIT_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/.gitconfig"
 OLD_GIT_ZEN_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/zen/.gitconfig"
 if command -v git >/dev/null 2>&1; then
@@ -929,15 +949,15 @@ if is_msys; then
     ps_prof="$ps_doc/Microsoft.PowerShell_profile.ps1"
     mkdir -p "$ps_doc"
     touch "$ps_prof"
-    if ! grep -Eq '# Load (dotfiles|zen|Zen)' "$ps_prof" 2>/dev/null; then
+    if ! grep -Eq '# Load (dotfiles|zen|Zen|ZenCLI|zencli)' "$ps_prof" 2>/dev/null; then
       cat >>"$ps_prof" <<'PS_EOF'
 
-# Load Zen
-$global:ZEN_DIR = "$env:USERPROFILE\.config\zen"
+# Load ZenCLI
+$global:ZEN_DIR = "$env:USERPROFILE\.config\zencli"
 $global:DOTFILES_DIR = $global:ZEN_DIR
 $zenLoader = "$global:ZEN_DIR\powershell\profile.ps1"
 if (Test-Path $zenLoader) { . $zenLoader }
-# End Zen
+# End ZenCLI
 PS_EOF
       MANIFEST_SHELL_HOOKS+=("$ps_prof")
     fi
@@ -955,7 +975,9 @@ if command -v tmux >/dev/null 2>&1; then
       cp -f "$tmux_dst" "$tmux_bak" 2>/dev/null || true
     fi
     ln -sfn "$tmux_src" "$tmux_dst"
-    MANIFEST_SYMLINKS+=("{\"link\": \"$tmux_dst\", \"target\": \"$tmux_src\", \"backup\": $([[ -n "$tmux_bak" ]] && echo "\"$tmux_bak\"" || echo "null")}")
+    MANIFEST_SYMLINK_LINKS+=("$tmux_dst")
+    MANIFEST_SYMLINK_TARGETS+=("$tmux_src")
+    MANIFEST_SYMLINK_BACKUPS+=("$tmux_bak")
     echo "✔ tmux detected -> Linked ~/.tmux.conf"
   fi
 fi
@@ -966,79 +988,126 @@ write_manifest() {
   local now
   now="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date +"%Y-%m-%dT%H:%M:%SZ")"
 
-  local shell_hooks_json="[]"
-  if ((${#MANIFEST_SHELL_HOOKS[@]} > 0)); then
-    local items=()
-    for h in "${MANIFEST_SHELL_HOOKS[@]}"; do
-      items+=("\"$h\"")
-    done
-    shell_hooks_json="[ $(IFS=,; echo "${items[*]}") ]"
-  fi
-
-  local git_includes_json="[]"
-  if ((${#MANIFEST_GIT_INCLUDES[@]} > 0)); then
-    local items=()
-    for g in "${MANIFEST_GIT_INCLUDES[@]}"; do
-      items+=("\"$g\"")
-    done
-    git_includes_json="[ $(IFS=,; echo "${items[*]}") ]"
-  fi
-
-  local symlinks_json="[]"
-  if ((${#MANIFEST_SYMLINKS[@]} > 0)); then
-    symlinks_json="[ $(IFS=,; echo "${MANIFEST_SYMLINKS[*]}") ]"
-  fi
-
-  local terminal_configs_json="[]"
-  if ((${#MANIFEST_TERMINAL_CONFIGS[@]} > 0)); then
-    terminal_configs_json="[ $(IFS=,; echo "${MANIFEST_TERMINAL_CONFIGS[*]}") ]"
-  fi
-
   mkdir -p "$(dirname "$manifest_file")" 2>/dev/null || true
 
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$manifest_file" "$now" "$_OS_TYPE" "$shell_hooks_json" "$symlinks_json" "$git_includes_json" "$terminal_configs_json" <<'PY'
-import json, os, sys
+    local _hooks_sep=$'\x1f'
+    local hooks_raw="" git_raw="" term_raw="" symlinks_raw=""
+    local i
+    for h in "${MANIFEST_SHELL_HOOKS[@]}"; do hooks_raw+="${h}${_hooks_sep}"; done
+    for g in "${MANIFEST_GIT_INCLUDES[@]}"; do git_raw+="${g}${_hooks_sep}"; done
+    for t in "${MANIFEST_TERMINAL_CONFIGS[@]}"; do term_raw+="${t}${_hooks_sep}"; done
+    for ((i=0; i<${#MANIFEST_SYMLINK_LINKS[@]}; i++)); do
+      symlinks_raw+="${MANIFEST_SYMLINK_LINKS[i]}"$'\x1e'"${MANIFEST_SYMLINK_TARGETS[i]}"$'\x1e'"${MANIFEST_SYMLINK_BACKUPS[i]}"$'\x1f'
+    done
 
-manifest_file, now, os_type, shell_hooks, symlinks, git_includes, terminal_configs = sys.argv[1:8]
+    python3 - "$manifest_file" "$now" "$_OS_TYPE" "$hooks_raw" "$symlinks_raw" "$git_raw" "$term_raw" <<'PY'
+import json, os, shutil, sys, tempfile
+
+manifest_file, now, os_type, hooks_raw, symlinks_raw, git_raw, term_raw = sys.argv[1:8]
+SEP = "\x1f"
+SUB = "\x1e"
+
+def split_list(raw):
+    return [x for x in raw.split(SEP) if x]
+
+def split_symlinks(raw):
+    out = []
+    for item in raw.split(SEP):
+        if not item:
+            continue
+        link, target, backup = (item.split(SUB) + ["", "", ""])[:3]
+        out.append({"link": link, "target": target, "backup": backup or None})
+    return out
+
 data = {}
 if os.path.exists(manifest_file):
     try:
-        with open(manifest_file, "r") as f:
+        with open(manifest_file, "r", encoding="utf-8") as f:
             loaded = json.load(f)
-        if isinstance(loaded, dict):
-            data = loaded
-        else:
+        if not isinstance(loaded, dict):
             raise ValueError("manifest root is not an object")
-    except Exception as exc:
-        print(f"Warning: preserving fresh manifest after parse error: {exc}", file=sys.stderr)
+        data = loaded
+    except (OSError, ValueError) as exc:
+        bak = manifest_file + ".corrupt.bak"
+        try:
+            shutil.copy2(manifest_file, bak)
+            print(f"Warning: backed up unreadable manifest to {bak}: {exc}", file=sys.stderr)
+        except OSError:
+            print(f"Warning: preserving fresh manifest after read/parse error: {exc}", file=sys.stderr)
         data = {}
 
 data["version"] = "1.1.0"
 data["installed_at"] = data.get("installed_at") or now
 data["platform"] = os_type
-data["shell_hooks"] = json.loads(shell_hooks)
-data["symlinks"] = json.loads(symlinks)
-data["git_includes"] = json.loads(git_includes)
-data["terminal_configs"] = json.loads(terminal_configs)
+data["shell_hooks"] = split_list(hooks_raw)
+data["symlinks"] = split_symlinks(symlinks_raw)
+data["git_includes"] = split_list(git_raw)
+data["terminal_configs"] = split_list(term_raw)
 if not isinstance(data.get("tools"), dict):
     data["tools"] = {}
 
-tmp_path = manifest_file + ".tmp"
-with open(tmp_path, "w") as f:
-    json.dump(data, f, indent=2)
-os.replace(tmp_path, manifest_file)
+target_dir = os.path.dirname(os.path.abspath(manifest_file)) or "."
+existing_mode = os.stat(manifest_file).st_mode & 0o777 if os.path.exists(manifest_file) else 0o644
+fd, tmp_path = tempfile.mkstemp(prefix=".installed-", suffix=".tmp", dir=target_dir)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.chmod(tmp_path, existing_mode)
+    os.replace(tmp_path, manifest_file)
+except Exception:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
 PY
     return 0
   fi
 
+  _json_esc() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+  }
+  _json_str_array() {
+    local -n _arr="$1"
+    if ((${#_arr[@]} == 0)); then
+      printf '[]'
+      return
+    fi
+    local _items=() _el
+    for _el in "${_arr[@]}"; do _items+=("\"$(_json_esc "$_el")\""); done
+    printf '[ %s ]' "$(IFS=,; echo "${_items[*]}")"
+  }
+  local shell_hooks_json git_includes_json symlinks_json="[]" terminal_configs_json
+  shell_hooks_json="$(_json_str_array MANIFEST_SHELL_HOOKS)"
+  git_includes_json="$(_json_str_array MANIFEST_GIT_INCLUDES)"
+  terminal_configs_json="$(_json_str_array MANIFEST_TERMINAL_CONFIGS)"
+  local items=() i
+  if ((${#MANIFEST_SYMLINK_LINKS[@]} > 0)); then
+    items=()
+    for ((i=0; i<${#MANIFEST_SYMLINK_LINKS[@]}; i++)); do
+      local bak_json="null"
+      [[ -n "${MANIFEST_SYMLINK_BACKUPS[i]}" ]] && bak_json="\"$(_json_esc "${MANIFEST_SYMLINK_BACKUPS[i]}")\""
+      items+=("{\"link\": \"$(_json_esc "${MANIFEST_SYMLINK_LINKS[i]}")\", \"target\": \"$(_json_esc "${MANIFEST_SYMLINK_TARGETS[i]}")\", \"backup\": $bak_json}")
+    done
+    symlinks_json="[ $(IFS=,; echo "${items[*]}") ]"
+  fi
   local tools_json="{}"
   if [[ -f "$manifest_file" ]]; then
     tools_json="$(sed -n 's/.*"tools"[[:space:]]*:[[:space:]]*\({.*}\).*/\1/p' "$manifest_file" | head -n 1)"
     [[ -n "$tools_json" ]] || tools_json="{}"
   fi
 
-  cat > "$manifest_file.tmp" <<JSON_EOF
+  local mtmp
+  mtmp="$(mktemp "${manifest_file}.XXXXXX")" || return 1
+  cat > "$mtmp" <<JSON_EOF
 {
   "version": "1.1.0",
   "installed_at": "$now",
@@ -1050,7 +1119,12 @@ PY
   "tools": $tools_json
 }
 JSON_EOF
-  mv "$manifest_file.tmp" "$manifest_file"
+  chmod 644 "$mtmp" 2>/dev/null || true
+  if mv "$mtmp" "$manifest_file"; then
+    return 0
+  fi
+  rm -f "$mtmp"
+  return 1
 }
 
 write_manifest
@@ -1073,4 +1147,4 @@ echo
 echo "ZenCLI $ACTION successfully: $DIR"
 echo
 echo "Run below command to reload:"
-echo "source ~/.bashrc"
+echo "source \"$RC_FILE\""

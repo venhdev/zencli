@@ -159,11 +159,39 @@ def read_json_config(path):
 
 def make_backup(path):
     if os.path.exists(path) and os.path.getsize(path) > 0:
-        ts = datetime.now().strftime("%y%m%d%H%M")
+        ts = datetime.now().strftime("%y%m%d%H%M%S")
         backup_path = f"{path}.{ts}.bak"
+        suffix = 1
+        while os.path.exists(backup_path):
+            backup_path = f"{path}.{ts}-{suffix}.bak"
+            suffix += 1
         shutil.copy2(path, backup_path)
         return backup_path
     return None
+
+
+def _atomic_write_text(path, content):
+    import tempfile
+    target_dir = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(target_dir, exist_ok=True)
+    mode = None
+    if os.path.exists(path):
+        mode = os.stat(path).st_mode & 0o777
+    fd, tmp_path = tempfile.mkstemp(prefix=".zencli-", suffix=".tmp", dir=target_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def write_json_config(path, data, dry_run=False):
@@ -171,32 +199,200 @@ def write_json_config(path, data, dry_run=False):
     if dry_run:
         return content, None
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     backup_path = make_backup(path)
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
+    _atomic_write_text(path, content)
     return content, backup_path
+
+
+_TOML_ESCAPES = {
+    '"': '"',
+    '\\': '\\',
+    'b': '\b',
+    'f': '\f',
+    'n': '\n',
+    'r': '\r',
+    't': '\t',
+}
+
+
+def _find_toml_header_end(s):
+    """Find the closing ']' of a TOML header outside single/double quotes."""
+    i = 1
+    n = len(s)
+    in_quote = None
+    while i < n:
+        ch = s[i]
+        if in_quote is not None:
+            if in_quote == '"' and ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "]":
+            return i
+        i += 1
+    return -1
+
+
+def _split_toml_table_key(line):
+    """Return dotted table parts if line is a TOML [table] header, else None."""
+    s = line.strip()
+    if not s.startswith("[") or s.startswith("[["):
+        return None
+    end = _find_toml_header_end(s)
+    if end == -1:
+        return None
+    trailing = s[end + 1:].strip()
+    if trailing and not trailing.startswith("#"):
+        return None
+    raw = s[1:end].strip()
+    parts = []
+    i = 0
+    while i < len(raw):
+        while i < len(raw) and raw[i] in " \t":
+            i += 1
+        if i >= len(raw):
+            break
+        if raw[i] in ('"', "'"):
+            quote = raw[i]
+            i += 1
+            buf = []
+            while i < len(raw) and raw[i] != quote:
+                if quote == '"' and raw[i] == "\\" and i + 1 < len(raw):
+                    esc = raw[i + 1]
+                    buf.append(_TOML_ESCAPES.get(esc, esc))
+                    i += 2
+                    continue
+                buf.append(raw[i])
+                i += 1
+            if i >= len(raw):
+                return None
+            i += 1
+            parts.append("".join(buf))
+        else:
+            start = i
+            while i < len(raw) and raw[i] not in ". \t":
+                i += 1
+            parts.append(raw[start:i])
+        while i < len(raw) and raw[i] in " \t":
+            i += 1
+        if i < len(raw):
+            if raw[i] != ".":
+                return None
+            i += 1
+    return parts if parts else None
+
+
+def _update_multiline_quote_state(line, active_quote):
+    """Track TOML multiline string state ('\"\"\"' or \"'''\") across lines."""
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if active_quote is not None:
+            if active_quote == '"""' and ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if line[i:i + 3] == active_quote:
+                # Consume up to 2 extra quote chars allowed at the end of a TOML multiline string.
+                qchar = active_quote[0]
+                end = i + 3
+                extra = 0
+                while end < n and line[end] == qchar and extra < 2:
+                    end += 1
+                    extra += 1
+                active_quote = None
+                i = end
+                continue
+            i += 1
+        else:
+            if ch == "#":
+                break
+            if line[i:i + 3] in ('"""', "'''"):
+                active_quote = line[i:i + 3]
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                q = ch
+                i += 1
+                while i < n and line[i] != q:
+                    if q == '"' and line[i] == "\\" and i + 1 < n:
+                        i += 1
+                    i += 1
+                i += 1
+                continue
+            i += 1
+    return active_quote
+
+
+def _remove_toml_server_sections(content, server_name):
+    """Remove [mcp_servers.<server_name>] and any nested sub-tables, respecting multiline strings and [[array]] headers."""
+    lines = content.splitlines(keepends=True)
+    kept = []
+    active_quote = None
+    skipping = False
+    removed = False
+    insert_at = None
+
+    for line in lines:
+        if active_quote is None:
+            stripped = line.strip()
+            if stripped.startswith("[["):
+                skipping = False
+            else:
+                parts = _split_toml_table_key(line)
+                if parts is not None:
+                    is_target = (
+                        len(parts) >= 2
+                        and parts[0] == "mcp_servers"
+                        and parts[1] == server_name
+                    )
+                    if is_target:
+                        if insert_at is None:
+                            insert_at = len(kept)
+                        skipping = True
+                        removed = True
+                        continue
+                    skipping = False
+        if not skipping:
+            kept.append(line)
+        active_quote = _update_multiline_quote_state(line, active_quote)
+
+    return kept, removed, insert_at
+
+
+def _bearer_header(token):
+    if not token:
+        return ""
+    return token if token.startswith("Bearer ") else f"Bearer {token}"
 
 
 def update_toml_server(content, server_name, bin_path, args, env=None, url=None, token=None, remove=False):
     require_tomllib()
-    pattern = rf'(?ms)^\[mcp_servers\.(?:\"{re.escape(server_name)}\"|{re.escape(server_name)})\]\s*.*?(?=(?:^\[|\Z))'
+    kept_lines, removed, insert_at = _remove_toml_server_sections(content, server_name)
     if remove:
-        new_content = re.sub(pattern, "", content).rstrip() + "\n"
+        if not removed:
+            return content
+        joined = "".join(kept_lines).rstrip()
+        new_content = (joined + "\n") if joined else ""
         if new_content.strip():
             tomllib.loads(new_content)
         return new_content
 
-    header_key = server_name if re.match(r'^[A-Za-z0-9_-]+$', server_name) else f'"{server_name}"'
+    header_key = server_name if re.match(r'^[A-Za-z0-9_-]+$', server_name) else json.dumps(server_name)
     if url:
         lines = [f"[mcp_servers.{header_key}]", f"url = {json.dumps(url)}"]
         if token:
             if re.match(r'^[A-Z0-9_]+$', token) and not token.startswith("Bearer"):
                 lines.append(f"bearer_token_env_var = {json.dumps(token)}")
             else:
-                bearer_val = token if token.startswith("Bearer ") else f"Bearer {token}"
-                lines.append(f'http_headers = {{ "Authorization" = {json.dumps(bearer_val)} }}')
+                lines.append(f'http_headers = {{ "Authorization" = {json.dumps(_bearer_header(token))} }}')
         lines.append("")
         section_str = "\n".join(lines)
     else:
@@ -207,20 +403,19 @@ def update_toml_server(content, server_name, bin_path, args, env=None, url=None,
             f"args = [{args_formatted}]",
         ]
         if env and isinstance(env, dict) and len(env) > 0:
-            env_items = ", ".join(f'{k} = {json.dumps(str(v))}' for k, v in env.items())
+            env_items = ", ".join(f'{json.dumps(k) if not re.match(r"^[A-Za-z0-9_-]+$", k) else k} = {json.dumps(str(v))}' for k, v in env.items())
             lines.append(f"env = {{ {env_items} }}")
-        lines.append("")
         lines.append("")
         section_str = "\n".join(lines)
 
-    if re.search(pattern, content):
-        new_content = re.sub(pattern, lambda _: section_str, content)
+    if removed and insert_at is not None:
+        prefix = "".join(kept_lines[:insert_at])
+        suffix = "".join(kept_lines[insert_at:])
+        parts = [p for p in (prefix.rstrip("\n"), section_str.rstrip("\n"), suffix.lstrip("\n").rstrip("\n")) if p]
+        new_content = "\n\n".join(parts) + "\n"
     else:
-        new_content = content.rstrip()
-        if new_content:
-            new_content += "\n\n" + section_str
-        else:
-            new_content = section_str
+        base = "".join(kept_lines).rstrip()
+        new_content = (base + "\n\n" + section_str) if base else section_str
 
     tomllib.loads(new_content)
     return new_content
@@ -391,11 +586,11 @@ def setup_client(client, config_override=None, server_name="zenf", command=None,
     existing = check_client(client, cfg_path, server_name=server_name)
     if existing["configured"] and not force:
         if url:
-            if existing.get("url") == url:
+            if existing.get("url") == url and not token:
                 return {"action": "already_configured", "client": client, "path": cfg_path, "status": "ALREADY_CONFIGURED"}
         else:
-            if (existing.get("binary_path") == bin_path and 
-                existing.get("args") == args and 
+            if (existing.get("binary_path") == bin_path and
+                existing.get("args") == args and
                 existing.get("env") == env_map):
                 return {"action": "already_configured", "client": client, "path": cfg_path, "status": "ALREADY_CONFIGURED"}
 
@@ -412,7 +607,7 @@ def setup_client(client, config_override=None, server_name="zenf", command=None,
                 target_map = mcp
 
             if url:
-                bearer_val = token if (token and token.startswith("Bearer ")) else (f"Bearer {token}" if token else "")
+                bearer_val = _bearer_header(token)
                 entry = {
                     "type": "remote",
                     "url": url,
@@ -433,7 +628,7 @@ def setup_client(client, config_override=None, server_name="zenf", command=None,
         else:
             servers = data.setdefault("mcpServers", {})
             if url:
-                bearer_val = token if (token and token.startswith("Bearer ")) else (f"Bearer {token}" if token else "")
+                bearer_val = _bearer_header(token)
                 if client == "claude":
                     entry = {
                         "type": "http",
@@ -495,10 +690,8 @@ def setup_client(client, config_override=None, server_name="zenf", command=None,
         if dry_run:
             content = new_toml
         else:
-            os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
             backup_path = make_backup(cfg_path)
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                f.write(new_toml)
+            _atomic_write_text(cfg_path, new_toml)
             content = new_toml
 
     return {
@@ -551,8 +744,7 @@ def remove_client(client, config_override=None, server_name="zenf", dry_run=Fals
             backup_path = None
             if not dry_run:
                 backup_path = make_backup(cfg_path)
-                with open(cfg_path, "w", encoding="utf-8") as f:
-                    f.write(new_toml)
+                _atomic_write_text(cfg_path, new_toml)
             act = "dry_run" if dry_run else "removed"
             return {"action": act, "client": client, "path": cfg_path, "backup_path": backup_path, "status": "SUCCESS"}
         return {"action": "not_configured", "client": client, "path": cfg_path, "status": "NOT_CONFIGURED"}

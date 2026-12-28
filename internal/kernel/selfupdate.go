@@ -2,8 +2,6 @@ package kernel
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -83,9 +81,7 @@ func SelfUpdate(ctx context.Context, opts SelfUpdateOptions) error {
 			opts.ReleaseBaseURL = defaultReleaseBase
 		}
 	}
-	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 60 * time.Second}
-	}
+	opts.HTTPClient = httpClientWithHTTPSRedirects(opts.HTTPClient, 60*time.Second)
 
 	assetName, err := ReleaseAssetName(opts.Platform, opts.Arch)
 	if err != nil {
@@ -143,10 +139,8 @@ func SelfUpdate(ctx context.Context, opts SelfUpdateOptions) error {
 		return err
 	}
 
-	sum := sha256.Sum256(binaryData)
-	actualHash := hex.EncodeToString(sum[:])
-	if !strings.EqualFold(actualHash, expectedHash) {
-		return fmt.Errorf("sha256 mismatch for %s: expected %s, got %s", assetName, expectedHash, actualHash)
+	if err := verifySHA256Bytes(binaryData, expectedHash); err != nil {
+		return fmt.Errorf("sha256 mismatch for %s: %w", assetName, err)
 	}
 
 	if err := atomicReplaceExecutable(exePath, binaryData, opts.Platform); err != nil {

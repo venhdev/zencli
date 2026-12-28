@@ -35,7 +35,6 @@ func DefaultPath() string {
 	if p := os.Getenv("ZEN_MANIFEST"); p != "" {
 		return p
 	}
-	home, _ := os.UserHomeDir()
 	if cfg := os.Getenv("XDG_CONFIG_HOME"); cfg != "" {
 		return filepath.Join(cfg, "zencli", ".installed.json")
 	}
@@ -43,6 +42,10 @@ func DefaultPath() string {
 		if profile := os.Getenv("USERPROFILE"); profile != "" {
 			return filepath.Join(profile, ".config", "zencli", ".installed.json")
 		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".", ".config", "zencli", ".installed.json")
 	}
 	return filepath.Join(home, ".config", "zencli", ".installed.json")
 }
@@ -176,18 +179,29 @@ func (s *Store) Save(data map[string]any) error {
 		return fmt.Errorf("manifest: create dir %s: %w", dir, err)
 	}
 	lockDir := s.Path + ".lock"
+	const staleLockAge = 30 * time.Second
 	locked := false
 	for attempt := 0; attempt < 40; attempt++ {
 		if err := os.Mkdir(lockDir, 0o755); err == nil {
 			locked = true
 			break
 		}
+		if info, statErr := os.Stat(lockDir); statErr == nil && time.Since(info.ModTime()) > staleLockAge {
+			staleName := fmt.Sprintf("%s.stale-%d", lockDir, time.Now().UnixNano())
+			if err := os.Rename(lockDir, staleName); err == nil {
+				_ = os.RemoveAll(staleName)
+			}
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !locked {
 		return fmt.Errorf("manifest: failed to acquire lock %s", lockDir)
 	}
-	defer os.RemoveAll(lockDir)
+	defer func() {
+		if err := os.Remove(lockDir); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: manifest: failed to release lock %s: %v\n", lockDir, err)
+		}
+	}()
 
 	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {

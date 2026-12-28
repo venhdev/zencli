@@ -326,6 +326,21 @@ func (t Tool) RequiresScopeChoice() bool {
 	return t.Method == "winget" && t.Scope == "user,system"
 }
 
+// IsManual reports whether the tool has no automated install/update/remove lifecycle.
+func (t Tool) IsManual() bool {
+	return t.Method == "manual"
+}
+
+// NeedsSudoPreflight reports whether executing this tool typically requires cached sudo credentials.
+func (t Tool) NeedsSudoPreflight() bool {
+	return t.Method == "apt" || t.Method == "recipe"
+}
+
+// IsInteractiveScript reports whether the tool executes a remote vendor script requiring direct TTY stdio.
+func (t Tool) IsInteractiveScript() bool {
+	return t.Method == "remote" && t.Kind == "script"
+}
+
 // SourceDescription returns the explicit source configured for a tool.
 func (t Tool) SourceDescription() string {
 	switch t.Method {

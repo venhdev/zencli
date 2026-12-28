@@ -54,7 +54,8 @@ declare -a CLIENT_STATUSES=()
 declare -a CLIENT_COUNTS=()
 declare -a CLIENT_SUMMARIES=()
 declare -a CLIENT_PATHS=()
-declare -a CLIENT_SERVERS_JSON=()
+declare -a CLIENT_SERVER_NAMES=()
+declare -a CLIENT_TREE_DATA=()
 
 _flash_msg=""
 _flash_color="${_TUI_GREEN:-}"
@@ -65,8 +66,12 @@ _set_flash() {
 }
 
 _refresh_audit_data() {
-  local json_raw
-  json_raw="$(python3 "$_MGR_PY" check all --json 2>/dev/null || echo "[]")"
+  local json_raw check_rc=0
+  json_raw="$(python3 "$_MGR_PY" check all --json 2>&1)" || check_rc=$?
+  if (( check_rc != 0 )); then
+    _set_flash "✗ MCP audit failed: ${json_raw%%$'\n'*}" "${_TUI_RED}"
+    json_raw="[]"
+  fi
   
   CLIENT_STATUSES=()
   CLIENT_COUNTS=()
@@ -112,20 +117,26 @@ try:
             tree_rows.append(f"{prefix}\x1e{name}\x1e{target}\x1e{st}\x1e{sym}")
         tree_encoded = "\x1d".join(tree_rows)
         print("\x1f".join([status, str(cnt), srv_names, path, srv_keys_csv, tree_encoded]))
-except Exception:
-    pass
-' "$json_raw" 2>/dev/null)"
+except Exception as exc:
+    sys.stderr.write(f"mcp-tui parse error: {exc}\n")
+    sys.exit(1)
+' "$json_raw" 2>&1)" || {
+    _set_flash "✗ MCP parse error: ${tsv_stream%%$'\n'*}" "${_TUI_RED}"
+    tsv_stream=""
+  }
 
   local idx=0
-  while IFS=$'\x1f' read -r status cnt srv_names path srv_keys_csv tree_encoded; do
-    CLIENT_STATUSES[idx]="${status:-NOT_CONFIGURED}"
-    CLIENT_COUNTS[idx]="${cnt:-0}"
-    CLIENT_SUMMARIES[idx]="${srv_names:--}"
-    CLIENT_PATHS[idx]="${path:--}"
-    CLIENT_SERVER_NAMES[idx]="${srv_keys_csv:-}"
-    CLIENT_TREE_DATA[idx]="${tree_encoded:-}"
-    (( idx++ ))
-  done <<< "$tsv_stream"
+  if [[ -n "$tsv_stream" ]]; then
+    while IFS=$'\x1f' read -r status cnt srv_names path srv_keys_csv tree_encoded; do
+      CLIENT_STATUSES[idx]="${status:-NOT_CONFIGURED}"
+      CLIENT_COUNTS[idx]="${cnt:-0}"
+      CLIENT_SUMMARIES[idx]="${srv_names:--}"
+      CLIENT_PATHS[idx]="${path:--}"
+      CLIENT_SERVER_NAMES[idx]="${srv_keys_csv:-}"
+      CLIENT_TREE_DATA[idx]="${tree_encoded:-}"
+      idx=$((idx + 1))
+    done <<< "$tsv_stream"
+  fi
 }
 
 _render_detail_box() {
@@ -337,7 +348,7 @@ _mcp_tui_add_preset_flow() {
         "Database Path  : $val_param"
         "Server Key     : ${val_server:-sqlite}"
         ""
-        "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+        "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
       )
       ;;
 
@@ -364,7 +375,7 @@ _mcp_tui_add_preset_flow() {
         "Auth Token     : $token_disp"
         "Server Key     : ${val_server:-github}"
         ""
-        "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+        "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
       )
       ;;
 
@@ -384,7 +395,7 @@ _mcp_tui_add_preset_flow() {
         "Allowed Folder : $val_param"
         "Server Key     : ${val_server:-filesystem}"
         ""
-        "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+        "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
       )
       ;;
 
@@ -399,7 +410,7 @@ _mcp_tui_add_preset_flow() {
         "Preset Package : PyPI: mcp-server-fetch (uvx)"
         "Server Key     : ${val_server:-fetch}"
         ""
-        "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+        "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
       )
       ;;
 
@@ -419,7 +430,7 @@ _mcp_tui_add_preset_flow() {
         "Connection URI : $val_param"
         "Server Key     : ${val_server:-postgres}"
         ""
-        "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+        "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
       )
       ;;
 
@@ -449,19 +460,30 @@ _mcp_tui_add_preset_flow() {
         "Authentication : $auth_disp"
         "Server Key     : ${val_server:-zenf}"
         ""
-        "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+        "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
       )
       ;;
   esac
 
   # Final Review & Confirmation Modal
   if _tui_modal_confirm "REVIEW & APPLY CONFIGURATION" review_lines "[Y/Enter] Install & Apply Configuration   [n/Esc/q] Cancel"; then
-    local out
-    out="$(python3 "$_MGR_PY" add "$preset_id" -c "$client_key" "${cmd_args[@]}" 2>&1)" || true
-    _set_flash "✔ Configured $preset_id for $client_name" "${_TUI_GREEN}"
-    _refresh_audit_data
+    _mcp_tui_run_mgr "✔ Configured $preset_id for $client_name" "Failed to configure $preset_id" add "$preset_id" -c "$client_key" "${cmd_args[@]}"
   else
     _set_flash "Configuration aborted." "${_TUI_YELLOW}"
+  fi
+}
+
+_mcp_tui_run_mgr() {
+  local ok_msg="$1" err_prefix="$2"
+  shift 2
+  local out rc=0
+  out="$(python3 "$_MGR_PY" "$@" 2>&1)" || rc=$?
+  if (( rc == 0 )); then
+    _set_flash "$ok_msg" "${_TUI_GREEN}"
+    _refresh_audit_data
+  else
+    local err_line="${out%%$'\n'*}"
+    _set_flash "✗ ${err_prefix}: ${err_line:-exit $rc}" "${_TUI_RED}"
   fi
 }
 
@@ -504,14 +526,11 @@ _mcp_tui_remove_server_flow() {
     "Server Name   : $target_server"
     ""
     "Are you sure you want to remove this MCP server?"
-    "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+    "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
   )
 
   if _tui_modal_confirm "CONFIRM SERVER REMOVAL" confirm_lines "[Y/Enter] Confirm Removal   [n/Esc/q] Cancel"; then
-    local out
-    out="$(python3 "$_MGR_PY" remove "$target_server" -c "$client_key" 2>&1)" || true
-    _set_flash "✔ Removed server '$target_server' from $client_name" "${_TUI_GREEN}"
-    _refresh_audit_data
+    _mcp_tui_run_mgr "✔ Removed server '$target_server' from $client_name" "Failed to remove '$target_server'" remove "$target_server" -c "$client_key"
   fi
 }
 
@@ -548,14 +567,11 @@ _mcp_tui_toggle_zenforge() {
     "Authentication : $auth_disp"
     "Server Key     : zenf"
     ""
-    "A backup (<config>.{yyMMddhhmm}.bak) will be created automatically."
+    "A backup (<config>.{yyMMddhhmmss}.bak) will be created automatically."
   )
 
   if _tui_modal_confirm "REVIEW & APPLY ZENFORGE CONFIG" review_lines "[Y/Enter] Install & Apply Configuration   [n/Esc/q] Cancel"; then
-    local out
-    out="$(python3 "$_MGR_PY" add zenforge -c "$client_key" "${cmd_args[@]}" 2>&1)" || true
-    _set_flash "✔ Configured ZenForge for $client_name" "${_TUI_GREEN}"
-    _refresh_audit_data
+    _mcp_tui_run_mgr "✔ Configured ZenForge for $client_name" "Failed to configure ZenForge" add zenforge -c "$client_key" "${cmd_args[@]}"
   else
     _set_flash "Configuration aborted." "${_TUI_YELLOW}"
   fi

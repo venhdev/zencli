@@ -1371,7 +1371,7 @@ func (m *model) viewSplit() string {
 
 	naturalRightH := len(cardLines)
 	if m.screen == screenLog {
-		naturalRightH = maxInt(8, len(m.logBuf.displayLines())+2)
+		naturalRightH = maxInt(8, naturalLeftH)
 	} else if usePinnedSplit {
 		naturalRightH = len(detailLines) + 1 + len(bottomLines)
 	}
@@ -1858,7 +1858,11 @@ func (m *model) viewSinglePane() string {
 		innerH = m.computeInnerHeight(len(cards))
 		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
 	case screenLog:
-		innerH = m.computeInnerHeight(maxInt(8, len(m.logBuf.displayLines())+2))
+		naturalListH := maxInt(1, len(m.rows))
+		if len(m.rows) > 0 && innerW >= 24 {
+			naturalListH += 2
+		}
+		innerH = m.computeInnerHeight(maxInt(8, naturalListH))
 		body, badge = m.buildLogPaneLines(innerW, innerH)
 	default: // screenConfirm
 		cards := m.buildConfirmLines(innerW)

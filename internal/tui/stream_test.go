@@ -339,3 +339,41 @@ func TestStartStreamProcessRealSubprocess(t *testing.T) {
 		t.Fatalf("expected cancelled subprocess error, got %+v", cancelDone)
 	}
 }
+
+func TestLogPaneHeightStaysBounded(t *testing.T) {
+	dir := t.TempDir()
+	rows := strings.Join([]string{
+		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version|||",
+		"curl|curl|linux|apt|curl|||system|" + filepath.Join(dir, "missing-curl") + "|curl --version|||",
+		"jq|jq|linux|apt|jq|||system|" + filepath.Join(dir, "missing-jq") + "|jq --version|||",
+	}, "\n") + "\n"
+	m, _, _, _ := newStreamTestModel(t, "linux", true, rows)
+	m.width = 110
+	m.height = 40
+
+	baseHeight := strings.Count(m.View(), "\n")
+
+	// Enter screenLog with 40 streamed lines — frame must NOT grow vertically.
+	m.screen = screenLog
+	m.logRunning = true
+	m.logTool = "curl"
+	m.logAction = actionUpdate
+	var lines strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&lines, "apt line %d\n", i)
+	}
+	m.logBuf.appendChunk(lines.String())
+	m.snapLogToBottom()
+
+	logHeight := strings.Count(m.View(), "\n")
+	if logHeight > baseHeight {
+		t.Fatalf("expected log view height (%d lines) not to exceed base view height (%d lines)", logHeight, baseHeight)
+	}
+
+	// On a short terminal (height=12), log view must still respect terminal height.
+	m.height = 12
+	shortHeight := strings.Count(m.View(), "\n")
+	if shortHeight > m.height {
+		t.Fatalf("expected short terminal log view (%d lines) <= m.height (%d)", shortHeight, m.height)
+	}
+}

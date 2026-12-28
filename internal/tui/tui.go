@@ -94,7 +94,12 @@ type model struct {
 	arch             string
 	width            int
 	height           int
+	allRows          []row
 	rows             []row
+	groups           []string
+	groupIdx         int
+	searchQuery      string
+	searchActive     bool
 	cursor           int
 	scrollOffset     int
 	screen           screen
@@ -265,7 +270,73 @@ func (m *model) refresh() {
 	for i, probe := range results {
 		rows[i] = row{tool: probe.Tool, probe: probe}
 	}
-	m.rows = rows
+	prevGroup := m.activeGroup()
+	m.allRows = rows
+	m.groups = append([]string{"all"}, m.manager.Catalog.Groups(m.platform)...)
+	m.groupIdx = 0
+	for i, g := range m.groups {
+		if g == prevGroup {
+			m.groupIdx = i
+			break
+		}
+	}
+	m.applyFilter()
+}
+
+func (m *model) activeGroup() string {
+	if len(m.groups) == 0 || m.groupIdx < 0 || m.groupIdx >= len(m.groups) {
+		return "all"
+	}
+	return m.groups[m.groupIdx]
+}
+
+func (m *model) cycleGroup(delta int) {
+	if len(m.groups) <= 1 {
+		return
+	}
+	n := len(m.groups)
+	m.groupIdx = (m.groupIdx + delta + n) % n
+	m.cursor = 0
+	m.scrollOffset = 0
+	m.applyFilter()
+}
+
+func rowMatchesSearch(item row, query string) bool {
+	if query == "" {
+		return true
+	}
+	q := strings.ToLower(query)
+	t := item.tool
+	if strings.Contains(strings.ToLower(t.Cmd), q) ||
+		strings.Contains(strings.ToLower(t.ID), q) ||
+		strings.Contains(strings.ToLower(t.Pkg), q) ||
+		strings.Contains(strings.ToLower(t.Method), q) ||
+		strings.Contains(strings.ToLower(t.EffectiveGroup()), q) ||
+		strings.Contains(strings.ToLower(stateLabel(item.probe)), q) {
+		return true
+	}
+	for _, a := range t.Aliases {
+		if strings.Contains(strings.ToLower(a), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *model) applyFilter() {
+	group := m.activeGroup()
+	query := strings.TrimSpace(m.searchQuery)
+	filtered := make([]row, 0, len(m.allRows))
+	for _, item := range m.allRows {
+		if group != "all" && item.tool.EffectiveGroup() != group {
+			continue
+		}
+		if !rowMatchesSearch(item, query) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	m.rows = filtered
 	m.rowsVer++
 	m.cachedValid = false
 	if m.cursor >= len(m.rows) {
@@ -365,26 +436,36 @@ func (m *model) syncActionCursorForCurrent() {
 	}
 }
 
+func (m *model) hasGroupTabStrip(tier layoutTier) bool {
+	return tier == tierFullSplit && len(m.groups) > 2
+}
+
 func (m *model) currentListCapacity() int {
 	n := len(m.rows)
 	if n == 0 || m.height <= 0 {
 		return n
 	}
 	headerLines := 0
-	switch m.tier() {
+	tabLines := 0
+	tier := m.tier()
+	switch tier {
 	case tierFullSplit:
 		headerLines = 2
+		if m.hasGroupTabStrip(tier) {
+			tabLines = 2
+		}
 	case tierSingle:
 		innerW := m.effectiveWidth() - 4
 		if innerW >= 24 {
 			headerLines = 2
 		}
 	}
-	innerH := m.computeInnerHeight(headerLines + n)
+	innerH := m.computeInnerHeight(tabLines + headerLines + n)
 	if innerH < 5 {
 		headerLines = 0
+		tabLines = 0
 	}
-	capRows := innerH - headerLines
+	capRows := innerH - tabLines - headerLines
 	if capRows < 1 {
 		capRows = 1
 	}
@@ -564,6 +645,28 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 	}
 	switch m.screen {
 	case screenList:
+		if m.searchActive {
+			switch key {
+			case "enter":
+				m.searchActive = false
+			case "esc":
+				m.searchActive = false
+				m.searchQuery = ""
+				m.applyFilter()
+			case "backspace", "ctrl+h":
+				runes := []rune(m.searchQuery)
+				if len(runes) > 0 {
+					m.searchQuery = string(runes[:len(runes)-1])
+					m.applyFilter()
+				}
+			default:
+				if r := []rune(key); len(r) == 1 && r[0] >= 32 {
+					m.searchQuery += key
+					m.applyFilter()
+				}
+			}
+			return m, nil
+		}
 		switch key {
 		case "up", "k":
 			m.moveListCursor(m.cursor - 1)
@@ -577,12 +680,25 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 			m.moveListCursor(m.cursor - m.listPageSize())
 		case "pgdown":
 			m.moveListCursor(m.cursor + m.listPageSize())
-		case "enter", "right", "l", "tab", "2":
+		case "tab":
+			m.cycleGroup(1)
+		case "shift+tab":
+			m.cycleGroup(-1)
+		case "/":
+			m.searchActive = true
+		case "enter", "right", "l", "2":
 			m.openActionsForCurrent()
 		case "r":
 			m.setStatus(statusInfo, "↻ Refreshed local probes")
 			m.refresh()
-		case "q", "esc":
+		case "esc":
+			if m.searchQuery != "" {
+				m.searchQuery = ""
+				m.applyFilter()
+				return m, nil
+			}
+			return m, tea.Quit
+		case "q":
 			return m, tea.Quit
 		}
 	case screenActions:
@@ -603,7 +719,7 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 			}
 			m.action = chosen
 			m.chooseAction()
-		case "esc", "left", "h", "tab", "1":
+		case "esc", "left", "h", "1":
 			m.screen = screenList
 			m.fromScope = false
 		}
@@ -1069,7 +1185,11 @@ func renderBox(title, badge string, body []string, innerW, innerH int, borderSt,
 }
 
 func (m *model) counts() (installed, missing, manual, errored int) {
-	for _, item := range m.rows {
+	source := m.allRows
+	if len(source) == 0 {
+		source = m.rows
+	}
+	for _, item := range source {
 		switch stateLabel(item.probe) {
 		case "installed":
 			installed++
@@ -1214,9 +1334,13 @@ func (m *model) resolveSplitWidths(tier layoutTier, budgetW int) (leftInner, rig
 		m.cachedRightInner = rightInner
 		m.cachedValid = true
 	}()
+	widthRows := m.allRows
+	if len(widthRows) == 0 {
+		widthRows = m.rows
+	}
 	if tier == tierFullSplit {
 		cmdW, verW := lipgloss.Width("COMMAND"), lipgloss.Width("VER")
-		for _, item := range m.rows {
+		for _, item := range widthRows {
 			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
 				cmdW = w
 			}
@@ -1244,7 +1368,7 @@ func (m *model) resolveSplitWidths(tier layoutTier, budgetW int) (leftInner, rig
 		}
 	} else {
 		cmdW, verW := 6, 3
-		for _, item := range m.rows {
+		for _, item := range widthRows {
 			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
 				cmdW = w
 			}
@@ -1281,10 +1405,10 @@ func (m *model) resolveSplitWidths(tier layoutTier, budgetW int) (leftInner, rig
 		maxRight = 30
 	}
 
-	// Measure natural detail demand across all rows so right pane fits content
-	// cleanly without jittering horizontally as the cursor moves.
+	// Measure natural detail demand across all catalog rows so right pane fits content
+	// cleanly without jittering horizontally as the cursor or active filter moves.
 	idealRight := 38
-	for _, item := range m.rows {
+	for _, item := range widthRows {
 		for _, cand := range []int{
 			9 + lipgloss.Width(item.tool.SourceDescription()),
 			9 + lipgloss.Width(item.tool.Target),
@@ -1329,6 +1453,82 @@ func (m *model) computeInnerHeight(naturalH int) int {
 	return naturalH
 }
 
+func (m *model) leftPaneTitle(showGroupTabs bool) string {
+	g := m.activeGroup()
+	q := strings.TrimSpace(m.searchQuery)
+	if (showGroupTabs || g == "all") && q == "" {
+		return "[1] Tools"
+	}
+	var tags []string
+	if !showGroupTabs && g != "all" {
+		tags = append(tags, g)
+	}
+	if q != "" {
+		tags = append(tags, "/"+q)
+	}
+	if len(tags) == 0 {
+		return "[1] Tools"
+	}
+	return "[1] Tools [" + strings.Join(tags, " ") + "]"
+}
+
+func (m *model) renderGroupTabStrip(innerW int) string {
+	if innerW <= 0 {
+		return ""
+	}
+	active := m.activeGroup()
+	var b strings.Builder
+	used := 0
+	for i, g := range m.groups {
+		label := g
+		st := dimStyle
+		if g == active {
+			label = "[" + g + "]"
+			st = titleStyle
+		}
+		sep := ""
+		if i > 0 {
+			sep = " "
+		}
+		seg := sep + label
+		segW := lipgloss.Width(seg)
+		if used+segW <= innerW {
+			if sep != "" {
+				b.WriteString(sep)
+			}
+			b.WriteString(st.Render(label))
+			used += segW
+			continue
+		}
+		rem := innerW - used - len(sep)
+		if rem <= 0 {
+			break
+		}
+		if sep != "" {
+			b.WriteString(sep)
+		}
+		b.WriteString(st.Render(truncate(label, rem)))
+		break
+	}
+	return b.String()
+}
+
+func (m *model) renderSearchFooter(totalBoxW int) string {
+	if totalBoxW <= 0 {
+		return ""
+	}
+	lead := " / " + m.searchQuery + "█"
+	hint := "   Enter Keep · Esc Clear"
+	if lipgloss.Width(lead)+lipgloss.Width(hint) <= totalBoxW {
+		return titleStyle.Render(lead) + dimStyle.Render(hint)
+	}
+	if lipgloss.Width(lead) >= totalBoxW {
+		return titleStyle.Render(truncate(lead, totalBoxW))
+	}
+	rem := totalBoxW - lipgloss.Width(lead)
+	return titleStyle.Render(lead) + dimStyle.Render(truncate(hint, rem))
+}
+
 func (m *model) viewSplit() string {
 	tier := m.tier()
 	availW := m.effectiveWidth()
@@ -1338,16 +1538,24 @@ func (m *model) viewSplit() string {
 	}
 	leftInner, rightInner := m.resolveSplitWidths(tier, budgetW)
 
+	showGroupTabs := m.hasGroupTabStrip(tier)
 	leftHeaderLines := 0
 	if tier == tierFullSplit && len(m.rows) > 0 {
 		leftHeaderLines = 2
 	}
-	naturalLeftH := leftHeaderLines + maxInt(1, len(m.rows))
+	tabLines := 0
+	if showGroupTabs {
+		tabLines = 2
+	}
+	naturalLeftH := tabLines + leftHeaderLines + maxInt(1, len(m.rows))
+	if showGroupTabs && naturalLeftH < 5 {
+		naturalLeftH = 5
+	}
 
 	var detailLines, bottomLines, cardLines []string
 	usePinnedSplit := true
 	if !m.hasValidCursor() {
-		cardLines = []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", rightInner))}
+		cardLines = []string{m.emptyCatalogLine(rightInner)}
 		usePinnedSplit = false
 	} else {
 		item := m.rows[m.cursor]
@@ -1378,14 +1586,25 @@ func (m *model) viewSplit() string {
 	innerH := m.computeInnerHeight(maxInt(naturalLeftH, naturalRightH))
 	if tier == tierFullSplit && innerH < 5 {
 		leftHeaderLines = 0
+		tabLines = 0
+		showGroupTabs = false
 	}
 
-	leftBody, badge := m.buildSplitListLines(tier, leftInner, innerH, leftHeaderLines)
+	var leftBody []string
+	var badge string
+	if showGroupTabs {
+		leftBody = append(leftBody, m.renderGroupTabStrip(leftInner), dimStyle.Render(strings.Repeat("─", leftInner)))
+		listBody, b := m.buildSplitListLines(tier, leftInner, innerH-2, leftHeaderLines)
+		leftBody = append(leftBody, listBody...)
+		badge = b
+	} else {
+		leftBody, badge = m.buildSplitListLines(tier, leftInner, innerH, leftHeaderLines)
+	}
 	leftBorder, leftTitleSt := dimBorderChr, inactiveHdrStyle
 	if m.screen == screenList {
 		leftBorder, leftTitleSt = focusBorderChr, titleStyle
 	}
-	leftPane := renderBox("[1] Tools", badge, leftBody, leftInner, innerH, leftBorder, leftTitleSt)
+	leftPane := renderBox(m.leftPaneTitle(showGroupTabs), badge, leftBody, leftInner, innerH, leftBorder, leftTitleSt)
 
 	var rightBody []string
 	var rightBadge string
@@ -1405,7 +1624,11 @@ func (m *model) viewSplit() string {
 	if status := m.renderStatus(totalBoxW); status != "" {
 		lines = append(lines, status)
 	}
-	lines = append(lines, m.adaptiveFooter(totalBoxW, fullFtr, medFtr, shortFtr))
+	if m.screen == screenList && m.searchActive {
+		lines = append(lines, m.renderSearchFooter(totalBoxW))
+	} else {
+		lines = append(lines, m.adaptiveFooter(totalBoxW, fullFtr, medFtr, shortFtr))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -1433,10 +1656,11 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 			"⏎/Esc Return"
 	}
 	if prefix == "" && m.screen == screenList {
-		return "Tools", focusBorderChr, titleStyle,
-			"↑/k ↓/j Move · Enter Actions · r Refresh · q Quit",
-			"↑↓ Move · ⏎ Actions · r Refresh · q Quit",
-			"↑↓ · ⏎ Actions · r · q"
+		title := strings.TrimPrefix(m.leftPaneTitle(false), "[1] ")
+		return title, focusBorderChr, titleStyle,
+			"↑/k ↓/j Move · Tab Group · / Search · Enter Actions · q Quit",
+			"↑↓ Move · Tab · / · ⏎ Actions · q",
+			"↑↓ · Tab · / · ⏎ · q"
 	}
 	if !m.hasValidCursor() {
 		return p + "Detail", dimBorderChr, inactiveHdrStyle,
@@ -1446,9 +1670,9 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 	switch m.screen {
 	case screenList:
 		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
-			"↑/k ↓/j Move · Enter/→ Lock · Tab Pane · r Refresh · q Quit",
-			"↑↓ Move · Enter/→ Lock · r Refresh · q Quit",
-			"↑↓ · ⏎/→ Lock · r · q"
+			"↑/k ↓/j Move · Tab Group · / Search · Enter/→ Lock · r Refresh · q Quit",
+			"↑↓ Move · Tab Group · / Search · ⏎/→ Lock · q Quit",
+			"↑↓ · Tab · / · ⏎/→ · q"
 	case screenActions:
 		if prefix == "" {
 			return "Detail: " + cmd, focusBorderChr, titleStyle,
@@ -1457,7 +1681,7 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 				"↑↓ · ⏎ · Esc"
 		}
 		return p + "Locked: " + cmd, focusBorderChr, titleStyle,
-			"↑/k ↓/j Action · Enter Select · Esc/← Unlock · Tab Pane",
+			"↑/k ↓/j Action · Enter Select · Esc/← Unlock",
 			"↑↓ Action · Enter Select · Esc/← Unlock",
 			"↑↓ · ⏎ Select · Esc/←"
 	case screenScope:
@@ -1530,7 +1754,11 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 	if tier == tierFullSplit {
 		const stateW = 11
 		cmdW := lipgloss.Width("COMMAND")
-		for _, item := range m.rows {
+		widthRows := m.allRows
+		if len(widthRows) == 0 {
+			widthRows = m.rows
+		}
+		for _, item := range widthRows {
 			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
 				cmdW = w
 			}
@@ -1692,6 +1920,7 @@ func (m *model) buildDetailLines(item row, innerW int) []string {
 
 	var lines []string
 	lines = append(lines, labelStyle.Render("Status")+" "+statusCell)
+	lines = append(lines, labelStyle.Render("Group")+" "+truncate(tool.EffectiveGroup(), valW))
 	lines = append(lines, labelStyle.Render("Method")+" "+methodCell)
 	appendWrappedField(&lines, "Source", tool.SourceDescription(), nil, innerW, 3)
 
@@ -1844,7 +2073,7 @@ func (m *model) viewSinglePane() string {
 	case screenActions:
 		if !m.hasValidCursor() {
 			innerH = m.computeInnerHeight(1)
-			body = []string{dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", innerW))}
+			body = []string{m.emptyCatalogLine(innerW)}
 			break
 		}
 		item := m.rows[m.cursor]
@@ -1870,6 +2099,14 @@ func (m *model) viewSinglePane() string {
 		body = m.composeRightBody(false, nil, nil, cards, innerW, innerH)
 	}
 	box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
+	if m.screen == screenList && m.searchActive {
+		lines := []string{m.renderTopBar(totalBoxW), box}
+		if status := m.renderStatus(totalBoxW); status != "" {
+			lines = append(lines, status)
+		}
+		lines = append(lines, m.renderSearchFooter(totalBoxW))
+		return strings.Join(lines, "\n")
+	}
 	return m.assembleFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 }
 
@@ -1886,6 +2123,9 @@ func (m *model) assembleFrame(totalBoxW int, content, fullFtr, medFtr, shortFtr 
 }
 
 func (m *model) emptyCatalogLine(maxW int) string {
+	if len(m.allRows) > 0 {
+		return dimStyle.Render(truncate("No tools match current filter (Esc to clear).", maxW))
+	}
 	return dimStyle.Render(truncate("No tools in catalog for "+m.platform+".", maxW))
 }
 

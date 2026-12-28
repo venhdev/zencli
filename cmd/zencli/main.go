@@ -93,7 +93,7 @@ func usage(w io.Writer) {
 
 Commands:
   match <name>...                  Exit 0 when at least one catalog tool matches this platform
-  list                             List managed tools and local state
+  list [--group GROUP]             List managed tools and local state
   check [--all] [tool...]          Local inventory check (no network)
   install [--all] [--scope user|system] [tool...]
   update  [--all] [--scope user|system] [tool...]
@@ -199,7 +199,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "match":
 		return runMatch(cat, env.Platform, commandArgs, stdout, stderr)
 	case "list":
-		return runList(ctx, manager, env.Platform, stdout)
+		return runList(ctx, manager, env.Platform, commandArgs, stdout, stderr)
 	case "check":
 		all, _, targets, err := actionArgs(commandArgs)
 		if err != nil {
@@ -303,8 +303,44 @@ func printProbeLine(out io.Writer, probe kernel.ProbeResult) {
 		displayOrDash(probe.Scope), displayOrDash(probe.Version), displayOrDash(probe.Path))
 }
 
-func runList(ctx context.Context, manager *kernel.Manager, platform string, out io.Writer) int {
-	for _, probe := range manager.ProbeAll(ctx, manager.Catalog.ForPlatform(platform)) {
+func runList(ctx context.Context, manager *kernel.Manager, platform string, args []string, out, errOut io.Writer) int {
+	group := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--group":
+			if i+1 >= len(args) {
+				fmt.Fprintln(errOut, "Error: --group requires a group name")
+				return 2
+			}
+			i++
+			group = strings.ToLower(strings.TrimSpace(args[i]))
+			if group == "" {
+				fmt.Fprintln(errOut, "Error: --group requires a group name")
+				return 2
+			}
+		case strings.HasPrefix(arg, "--group="):
+			group = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(arg, "--group=")))
+			if group == "" {
+				fmt.Fprintln(errOut, "Error: --group requires a group name")
+				return 2
+			}
+		default:
+			fmt.Fprintf(errOut, "Error: unknown flag %q for 'list'\n", arg)
+			return 2
+		}
+	}
+	tools := manager.Catalog.ForPlatform(platform)
+	if group != "" && group != "all" {
+		filtered := make([]catalog.Tool, 0, len(tools))
+		for _, tool := range tools {
+			if tool.EffectiveGroup() == group {
+				filtered = append(filtered, tool)
+			}
+		}
+		tools = filtered
+	}
+	for _, probe := range manager.ProbeAll(ctx, tools) {
 		printProbeLine(out, probe)
 	}
 	return 0

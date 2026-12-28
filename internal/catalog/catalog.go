@@ -10,10 +10,14 @@ import (
 	"strings"
 )
 
-// Header is the fixed 13-column catalog header.
-const Header = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases"
+// Header is the 14-column catalog header (with optional dynamic group column).
+const Header = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group"
 
-const columnCount = 13
+const (
+	legacyHeader      = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases"
+	legacyColumnCount = 13
+	columnCount       = 14
+)
 
 // Tool is one explicit platform/method provisioning row.
 type Tool struct {
@@ -30,6 +34,7 @@ type Tool struct {
 	SHA256       string
 	Instructions string
 	Aliases      []string
+	Group        string
 	Line         int
 }
 
@@ -42,6 +47,7 @@ type Catalog struct {
 var (
 	sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	placeholderRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
+	groupSlugRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	allowedVars   = map[string]bool{
 		"arch": true, "os": true, "arch_rust": true, "os_lower": true,
 	}
@@ -71,6 +77,7 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 
 	c := &Catalog{Path: path}
 	headerSeen := false
+	expectedCols := columnCount
 	lineNo := 0
 	seenID := map[string]bool{}
 	seenName := map[string]map[string]string{}
@@ -86,7 +93,12 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			continue
 		}
 		if !headerSeen {
-			if trimmed != Header {
+			switch trimmed {
+			case Header:
+				expectedCols = columnCount
+			case legacyHeader:
+				expectedCols = legacyColumnCount
+			default:
 				return nil, fmt.Errorf("%s:%d: invalid catalog header", path, lineNo)
 			}
 			headerSeen = true
@@ -94,8 +106,8 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 		}
 
 		fields := strings.Split(line, "|")
-		if len(fields) != columnCount {
-			return nil, fmt.Errorf("%s:%d: expected %d columns, got %d", path, lineNo, columnCount, len(fields))
+		if len(fields) != expectedCols {
+			return nil, fmt.Errorf("%s:%d: expected %d columns, got %d", path, lineNo, expectedCols, len(fields))
 		}
 		for i := range fields {
 			fields[i] = strings.TrimSpace(fields[i])
@@ -104,6 +116,10 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 		aliases, err := ParseAliases(fields[12])
 		if err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
+		}
+		group := ""
+		if expectedCols == columnCount {
+			group = strings.ToLower(fields[13])
 		}
 		t := Tool{
 			ID:           fields[0],
@@ -119,6 +135,7 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			SHA256:       fields[10],
 			Instructions: fields[11],
 			Aliases:      aliases,
+			Group:        group,
 			Line:         lineNo,
 		}
 		if err := validateTool(&t); err != nil {
@@ -172,6 +189,14 @@ func validateTool(t *Tool) error {
 	}
 	if t.SHA256 != "" && !sha256Pattern.MatchString(t.SHA256) {
 		return fmt.Errorf("sha256 must be 64 hex characters")
+	}
+	if t.Group != "" {
+		if t.Group == "all" {
+			return fmt.Errorf("group name %q is reserved", t.Group)
+		}
+		if !groupSlugRe.MatchString(t.Group) {
+			return fmt.Errorf("invalid group %q (expected lowercase slug [a-z0-9][a-z0-9_-]*)", t.Group)
+		}
 	}
 
 	switch t.Method {
@@ -274,6 +299,31 @@ func ParseAliases(raw string) ([]string, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// EffectiveGroup returns the tool's group or "other" when unspecified.
+func (t Tool) EffectiveGroup() string {
+	if t.Group == "" {
+		return "other"
+	}
+	return t.Group
+}
+
+// Groups returns distinct effective group names for platform in first-seen catalog order.
+func (c *Catalog) Groups(platform string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, t := range c.Tools {
+		if t.Platform != platform {
+			continue
+		}
+		g := t.EffectiveGroup()
+		if !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // ForPlatform returns catalog rows for the given platform.

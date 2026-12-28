@@ -88,6 +88,11 @@ func TestParseInvalidCatalogs(t *testing.T) {
 		{"recipe-missing-pkg", []string{row("r", "r", "linux", "recipe", "", "", "", "system", "", "r --version")}},
 		{"recipe-pkg-whitespace", []string{row("r", "r", "linux", "recipe", "bad recipe", "", "", "system", "", "r --version")}},
 		{"recipe-scope", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "user", "", "r --version")}},
+		{"invalid-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "bad group!")}},
+		{"reserved-group-all", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "all")}},
+		{"leading-hyphen-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "-ai")}},
+		{"leading-underscore-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "_ai")}},
+		{"header14-row13-mismatch", []string{"g|g|linux|apt|g|||system||g --version|||"}},
 		{"recipe-target", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "", "system", "/tmp/r", "r --version")}},
 		{"recipe-url", []string{row("r", "r", "linux", "recipe", "example-recipe", "https://example.invalid", "", "system", "", "r --version")}},
 		{"recipe-kind", []string{row("r", "r", "linux", "recipe", "example-recipe", "", "binary", "system", "", "r --version")}},
@@ -128,5 +133,51 @@ func TestMethodHelpers(t *testing.T) {
 	}
 	if (Tool{Method: "winget", Scope: "system"}).RequiresScopeChoice() {
 		t.Fatal("fixed winget scope must not prompt")
+	}
+}
+
+func TestDynamicGroupsAndLegacyHeader(t *testing.T) {
+	// 1. Legacy 13-column header stays readable and defaults EffectiveGroup() to "other".
+	legacy := legacyHeader + "\n" +
+		"git|git|linux|apt|git|||system||git --version|||\n"
+	cLegacy, err := Parse(strings.NewReader(legacy), "legacy.catalog")
+	if err != nil {
+		t.Fatalf("legacy 13-column catalog rejected: %v", err)
+	}
+	if got := cLegacy.Tools[0].EffectiveGroup(); got != "other" {
+		t.Fatalf("expected default group 'other', got %q", got)
+	}
+
+	// 2. Dynamic 14-column groups preserve first-seen order without hardcoded enum,
+	// normalize uppercase slugs, and stay isolated by platform.
+	dynamic := Header + "\n" +
+		"a|a|linux|apt|a|||system||a --version||||custom-db\n" +
+		"b|b|linux|apt|b|||system||b --version||||AI\n" +
+		"c|c|linux|apt|c|||system||c --version||||custom-db\n" +
+		"d|d|linux|apt|d|||system||d --version||||\n" +
+		"w|w|windows|winget|W.W|||user||w --version||||win-only\n"
+	cDyn, err := Parse(strings.NewReader(dynamic), "dyn.catalog")
+	if err != nil {
+		t.Fatalf("dynamic catalog rejected: %v", err)
+	}
+	want := []string{"custom-db", "ai", "other"}
+	got := cDyn.Groups("linux")
+	if len(got) != len(want) {
+		t.Fatalf("Groups = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Groups[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if winGroups := cDyn.Groups("windows"); len(winGroups) != 1 || winGroups[0] != "win-only" {
+		t.Fatalf("expected windows group [win-only], got %v", winGroups)
+	}
+
+	// 3. Legacy 13-column header rejects a 14-column row.
+	mixed := legacyHeader + "\n" +
+		"git|git|linux|apt|git|||system||git --version||||core\n"
+	if _, err := Parse(strings.NewReader(mixed), "mixed.catalog"); err == nil {
+		t.Fatal("expected error for 13-col header with 14-col row")
 	}
 }

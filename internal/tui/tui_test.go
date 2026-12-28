@@ -297,19 +297,19 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 		}
 	}
 
-	// 6. Navigate to broken tool and verify actual probe.Error text & Tab / 1 / 2 focus switching.
+	// 6. Navigate to broken tool and verify actual probe.Error text & l/h / 1 / 2 / Enter/Esc focus switching.
 	m.Update(key(tea.KeyDown)) // tool1
 	m.Update(key(tea.KeyDown)) // broken
 	if !strings.Contains(m.View(), "[2] Detail: broken") || !strings.Contains(m.View(), "unable to parse version") {
 		t.Fatalf("expected wrapped probe.Error text in right pane:\n%s", m.View())
 	}
-	m.Update(key(tea.KeyTab))
+	m.Update(runeKey('l'))
 	if m.screen != screenActions || !strings.Contains(m.View(), "[2] Locked: broken") {
-		t.Fatalf("expected Tab to lock onto [2] Locked: broken, screen=%v", m.screen)
+		t.Fatalf("expected 'l' to lock onto [2] Locked: broken, screen=%v", m.screen)
 	}
-	m.Update(key(tea.KeyTab))
+	m.Update(runeKey('h'))
 	if m.screen != screenList {
-		t.Fatalf("expected Tab to unlock back to [1] Tools, screen=%v", m.screen)
+		t.Fatalf("expected 'h' to unlock back to [1] Tools, screen=%v", m.screen)
 	}
 	m.Update(runeKey('l'))
 	if m.screen != screenActions {
@@ -608,5 +608,199 @@ func TestRenderStatusCollapsesNewlinesAndDetailUltraNarrow(t *testing.T) {
 		if w := lipgloss.Width(line); w > 16 {
 			t.Fatalf("buildDetailLines overflowed innerW=16 (%d): %q", w, line)
 		}
+	}
+}
+
+func TestGroupTabsAndRealtimeSearch(t *testing.T) {
+	dir := t.TempDir()
+	catPath := filepath.Join(dir, "tools.catalog")
+	raw := catalog.Header + "\n" +
+		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core\n" +
+		"uv|uv|linux|apt|uv|||system|" + filepath.Join(dir, "missing-uv") + "|uv --version||||runtime\n" +
+		"claude|claude|linux|apt|claude|||system|" + filepath.Join(dir, "missing-claude") + "|claude --version|||claude-code|ai\n" +
+		"codex|codex|linux|apt|codex|||system|" + filepath.Join(dir, "missing-codex") + "|codex --version||||ai\n"
+	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Load(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := kernel.NewManager(cat, manifest.New(filepath.Join(dir, ".installed.json")), kernel.OSEnv{Platform: "linux"}, nil)
+	m := newModel(Options{CatalogPath: catPath}, mgr, "linux")
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+
+	if got := len(m.rows); got != 4 {
+		t.Fatalf("expected 4 rows in 'all', got %d", got)
+	}
+	if !strings.Contains(m.View(), "[all]") || !strings.Contains(m.View(), "core") || !strings.Contains(m.View(), "ai") {
+		t.Fatalf("expected group tab strip in full split:\n%s", m.View())
+	}
+
+	// Tab cycles forward: all -> core -> runtime -> ai -> all
+	m.Update(key(tea.KeyTab))
+	if m.activeGroup() != "core" || len(m.rows) != 1 || m.rows[0].tool.Cmd != "git" {
+		t.Fatalf("expected group=core [git], got %q len=%d", m.activeGroup(), len(m.rows))
+	}
+	m.Update(key(tea.KeyShiftTab))
+	if m.activeGroup() != "all" || len(m.rows) != 4 {
+		t.Fatalf("expected Shift+Tab back to all, got %q len=%d", m.activeGroup(), len(m.rows))
+	}
+	m.Update(key(tea.KeyShiftTab)) // wrap to last group: ai
+	if m.activeGroup() != "ai" || len(m.rows) != 2 {
+		t.Fatalf("expected Shift+Tab wrap to ai (2 rows), got %q len=%d", m.activeGroup(), len(m.rows))
+	}
+
+	// Real-time search inside active group (AND logic)
+	m.Update(runeKey('/'))
+	if !m.searchActive {
+		t.Fatal("expected '/' to activate search mode")
+	}
+	m.Update(runeKey('c'))
+	m.Update(runeKey('o'))
+	m.Update(runeKey('d'))
+	if len(m.rows) != 2 {
+		t.Fatalf("expected 'cod' to match codex and claude (alias claude-code) inside group=ai, got %#v", m.rows)
+	}
+	m.Update(runeKey('e'))
+	m.Update(runeKey('x'))
+	if len(m.rows) != 1 || m.rows[0].tool.Cmd != "codex" {
+		t.Fatalf("expected filtered codex inside group=ai, got %#v", m.rows)
+	}
+	if !strings.Contains(m.View(), "/ codex") {
+		t.Fatalf("expected search prompt in footer:\n%s", m.View())
+	}
+	// Enter keeps filter and exits typing mode.
+	m.Update(key(tea.KeyEnter))
+	if m.searchActive || m.searchQuery != "codex" || len(m.rows) != 1 {
+		t.Fatalf("expected Enter to keep filter, active=%v q=%q len=%d", m.searchActive, m.searchQuery, len(m.rows))
+	}
+	// First Esc clears filter without quitting.
+	_, cmd := m.Update(key(tea.KeyEsc))
+	if cmd != nil || m.searchQuery != "" || len(m.rows) != 2 {
+		t.Fatalf("expected first Esc to clear search inside group=ai, q=%q len=%d cmd=%v", m.searchQuery, len(m.rows), cmd)
+	}
+	// Alias search in 'all' group.
+	m.Update(key(tea.KeyTab)) // back to 'all'
+	m.Update(runeKey('/'))
+	for _, r := range "claude-code" {
+		m.Update(runeKey(r))
+	}
+	if len(m.rows) != 1 || m.rows[0].tool.Cmd != "claude" {
+		t.Fatalf("expected alias search claude-code -> claude, got %#v", m.rows)
+	}
+	// Typing 'q' while searching appends 'q', does not quit.
+	_, cmd = m.Update(runeKey('q'))
+	if cmd != nil || m.searchQuery != "claude-codeq" || len(m.rows) != 0 {
+		t.Fatalf("expected 'q' inside search to filter to 0 rows, q=%q len=%d cmd=%v", m.searchQuery, len(m.rows), cmd)
+	}
+	emptyView := m.View()
+	if !strings.Contains(emptyView, "No tools match current filter") {
+		t.Fatalf("expected empty-filter message:\n%s", emptyView)
+	}
+	// Group tab strip stays visible even when search hits 0 matches.
+	if !strings.Contains(emptyView, "[all]") || !strings.Contains(emptyView, "core") {
+		t.Fatalf("expected group tab strip to remain visible on empty filter:\n%s", emptyView)
+	}
+	// UTF-8 rune typing & backspace inside search.
+	m.Update(runeKey('é'))
+	if m.searchQuery != "claude-codeqé" {
+		t.Fatalf("expected UTF-8 append, got %q", m.searchQuery)
+	}
+	m.Update(key(tea.KeyBackspace))
+	if m.searchQuery != "claude-codeq" {
+		t.Fatalf("expected UTF-8 backspace to pop single rune, got %q", m.searchQuery)
+	}
+	// Esc clears search cleanly.
+	m.Update(key(tea.KeyEsc))
+	if m.searchActive || m.searchQuery != "" || len(m.rows) != 4 {
+		t.Fatalf("expected Esc to reset search, active=%v q=%q len=%d", m.searchActive, m.searchQuery, len(m.rows))
+	}
+	// Left pane width stays stable when switching groups or filtering.
+	leftAll, _ := m.resolveSplitWidths(tierFullSplit, 110)
+	m.Update(key(tea.KeyTab)) // core (shorter rows)
+	leftCore, _ := m.resolveSplitWidths(tierFullSplit, 110)
+	if leftAll != leftCore {
+		t.Fatalf("expected leftInner stability across group switch: all=%d core=%d", leftAll, leftCore)
+	}
+	// screenActions footer must not advertise unbound Tab Pane.
+	m.Update(key(tea.KeyEnter))
+	if strings.Contains(m.View(), "Tab Pane") {
+		t.Fatalf("screenActions footer must not advertise 'Tab Pane':\n%s", m.View())
+	}
+	m.Update(key(tea.KeyEsc))
+}
+
+func TestGroupTabsPaginationAndANSISafeTruncation(t *testing.T) {
+	header14 := "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group\n"
+	var b strings.Builder
+	b.WriteString(header14)
+	for i := 0; i < 12; i++ {
+		grp := fmt.Sprintf("grp-%02d", i)
+		fmt.Fprintf(&b, "t%02d|tool%02d|linux|apt|tool%02d|||system||tool%02d --version||||%s\n", i, i, i, i, grp)
+	}
+	catPath := filepath.Join(t.TempDir(), "many.catalog")
+	if err := os.WriteFile(catPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Load(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := kernel.NewManager(cat, manifest.New(filepath.Join(t.TempDir(), "m.json")), kernel.OSEnv{Platform: "linux"}, nil)
+	m := newModel(Options{CatalogPath: catPath}, mgr, "linux")
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 14})
+
+	// Tab strip truncation must not leave unclosed CSI escape sequences.
+	strip := m.renderGroupTabStrip(28)
+	if lipgloss.Width(strip) > 28 {
+		t.Fatalf("tab strip exceeded width 28: got %d (%q)", lipgloss.Width(strip), strip)
+	}
+	if strings.Contains(strip, "\x1b[") && !strings.HasSuffix(strip, "\x1b[0m") {
+		t.Fatalf("truncated tab strip looks like broken ANSI sequence: %q", strip)
+	}
+
+	// Long search footer in both split and single-pane views must stay bounded with intact ANSI.
+	m.searchActive = true
+	m.searchQuery = strings.Repeat("abcdefghij", 12)
+	ftrSplit := m.renderSearchFooter(50)
+	if lipgloss.Width(ftrSplit) > 50 {
+		t.Fatalf("search footer exceeded width 50: got %d (%q)", lipgloss.Width(ftrSplit), ftrSplit)
+	}
+	if strings.Contains(ftrSplit, "\x1b[") && !strings.HasSuffix(ftrSplit, "\x1b[0m") {
+		t.Fatalf("truncated search footer looks like broken ANSI sequence: %q", ftrSplit)
+	}
+	m.searchActive = false
+	m.searchQuery = ""
+
+	// currentListCapacity() must account for the 2-row tab strip in tierFullSplit.
+	capRows := m.currentListCapacity()
+	innerH := m.computeInnerHeight(2 + 2 + len(m.rows))
+	wantCap := innerH - 4
+	if wantCap < 1 {
+		wantCap = 1
+	}
+	if capRows != wantCap {
+		t.Fatalf("currentListCapacity() = %d, want %d (innerH=%d)", capRows, wantCap, innerH)
+	}
+
+	// refresh() resets groupIdx cleanly if active group disappears.
+	m.groupIdx = len(m.groups) - 1
+	if m.activeGroup() == "all" {
+		t.Fatal("expected non-all active group")
+	}
+	narrowCat := filepath.Join(t.TempDir(), "narrow.catalog")
+	if err := os.WriteFile(narrowCat, []byte(header14+"git|git|linux|apt|git|||system||git --version||||core\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	narrowCatObj, err := catalog.Load(narrowCat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.manager.Catalog = narrowCatObj
+	m.opts.CatalogPath = narrowCat
+	m.refresh()
+	if m.activeGroup() != "all" {
+		t.Fatalf("expected active group reset to 'all' after reload removed group, got %q", m.activeGroup())
 	}
 }

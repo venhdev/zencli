@@ -46,6 +46,67 @@ func TestMatchAndList(t *testing.T) {
 	}
 }
 
+func TestListGroupCLI(t *testing.T) {
+	header14 := "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group\n"
+	cat := filepath.Join(t.TempDir(), "tools.catalog")
+	content := header14 + strings.Join([]string{
+		"git|git|linux|apt|git|||system||git --version||||core",
+		"codex|codex|linux|remote||https://example.com/c.sh|script|user|~/.local/bin/codex|codex --version||||ai",
+		"claude|claude|linux|remote||https://example.com/cl.sh|script|user|~/.local/bin/claude|claude --version|||claude-code|ai",
+	}, "\n") + "\n"
+	if err := os.WriteFile(cat, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(t.TempDir(), "m.json")
+
+	var out, errOut bytes.Buffer
+	if rc := run([]string{"--catalog", cat, "--manifest", manifest, "list", "--group", "ai"}, &out, &errOut); rc != 0 {
+		t.Fatalf("list --group ai rc=%d err=%q", rc, errOut.String())
+	}
+	if strings.Contains(out.String(), "git") || !strings.Contains(out.String(), "codex") || !strings.Contains(out.String(), "claude") {
+		t.Fatalf("unexpected --group ai output: %q", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if rc := run([]string{"--catalog", cat, "--manifest", manifest, "list", "--group=core"}, &out, &errOut); rc != 0 {
+		t.Fatalf("list --group=core rc=%d err=%q", rc, errOut.String())
+	}
+	if !strings.Contains(out.String(), "git") || strings.Contains(out.String(), "codex") {
+		t.Fatalf("unexpected --group=core output: %q", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if rc := run([]string{"--catalog", cat, "--manifest", manifest, "list", "--group", "all"}, &out, &errOut); rc != 0 {
+		t.Fatalf("list --group all rc=%d err=%q", rc, errOut.String())
+	}
+	if !strings.Contains(out.String(), "git") || !strings.Contains(out.String(), "codex") || !strings.Contains(out.String(), "claude") {
+		t.Fatalf("unexpected --group all output: %q", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if rc := run([]string{"--catalog", cat, "--manifest", manifest, "list", "--group", "nonexistent"}, &out, &errOut); rc != 0 || out.String() != "" {
+		t.Fatalf("list --group nonexistent rc=%d out=%q err=%q", rc, out.String(), errOut.String())
+	}
+
+	for _, bad := range [][]string{
+		{"list", "--group"},
+		{"list", "--group", ""},
+		{"list", "--group="},
+		{"list", "--group=   "},
+		{"list", "--bogus"},
+	} {
+		out.Reset()
+		errOut.Reset()
+		args := append([]string{"--catalog", cat, "--manifest", manifest}, bad...)
+		if rc := run(args, &out, &errOut); rc != 2 {
+			t.Fatalf("%v expected rc=2, got rc=%d out=%q err=%q", bad, rc, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestCheckIsReadOnly(t *testing.T) {
 	cat := writeCatalog(t, "ctool|ctool|linux|apt|ctool|||system||ctool --version|||\n")
 	manifestPath := filepath.Join(t.TempDir(), "nested", "manifest.json")

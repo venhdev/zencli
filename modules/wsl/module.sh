@@ -83,6 +83,12 @@ wcp() {
     return 3
   }
 
+  local src_real
+  src_real=$(readlink -f -- "$src") || {
+    echo "✗ Could not resolve source path: $src" >&2
+    return 3
+  }
+
   local target
   if [[ -d $dst ]]; then
     target="$(readlink -f -- "$dst")/$(basename -- "$src")"
@@ -100,10 +106,20 @@ wcp() {
     target="$(readlink -f -- "$dst_dir")/$(basename -- "$dst")"
   fi
 
+  local is_dir=0
+  [[ -d $src && ! -L $src ]] && is_dir=1
+
+  if [[ $target == "$src_real" ]]; then
+    echo "✗ Source and destination are the same path: $target" >&2
+    return 4
+  fi
+  if ((is_dir)) && { [[ $src_real == "/" ]] || [[ $target == "$src_real/"* ]]; }; then
+    echo "✗ Cannot copy a directory into itself: $target" >&2
+    return 4
+  fi
+
   # The target already includes the source basename for directory destinations.
-  local -a opts=(-T)
-  if [[ -d $src && ! -L $src ]]; then
-    opts+=(-r)
+  if ((is_dir)); then
     if [[ -d $target ]]; then
       echo "! Merging into $target. Matching files may be overwritten."
     elif [[ -e $target || -L $target ]]; then
@@ -118,7 +134,20 @@ wcp() {
   fi
 
   echo "$src → $target"
-  _run_confirm cp "${opts[@]}" -- "$src" "$target"
+  if command -v rsync >/dev/null 2>&1; then
+    local -a cmd=(rsync -hl --info=progress2 --no-inc-recursive --ignore-times)
+    if ((is_dir)); then
+      cmd+=(-r -- "${src_real%/}/" "${target%/}/")
+    else
+      cmd+=(-- "$src" "$target")
+    fi
+    _run_confirm "${cmd[@]}"
+  else
+    local -a cmd=(cp -T)
+    ((is_dir)) && cmd+=(-r)
+    cmd+=(-- "$src" "$target")
+    _run_confirm "${cmd[@]}"
+  fi
 }
 
 # Sleep Windows host after X minutes from WSL

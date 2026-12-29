@@ -67,8 +67,12 @@ wcp() {
     return 2
   }
 
-  [[ $src =~ ^[A-Za-z]:[\\/] ]] && src=$(wslpath -u -- "$src")
-  [[ $dst =~ ^[A-Za-z]:[\\/] ]] && dst=$(wslpath -u -- "$dst")
+  if [[ $src =~ ^[A-Za-z]:[\\/] ]]; then
+    src=$(wslpath -u -- "$src") || return 2
+  fi
+  if [[ $dst =~ ^[A-Za-z]:[\\/] ]]; then
+    dst=$(wslpath -u -- "$dst") || return 2
+  fi
 
   [[ -e $src ]] || {
     echo "✗ Source not found: $src" >&2
@@ -79,9 +83,9 @@ wcp() {
     return 3
   }
 
-  local dst_file
+  local target
   if [[ -d $dst ]]; then
-    dst_file="$(readlink -f -- "$dst")/$(basename -- "$src")"
+    target="$(readlink -f -- "$dst")/$(basename -- "$src")"
   else
     [[ $dst == */ ]] && {
       echo "✗ Destination directory does not exist: $dst" >&2
@@ -93,13 +97,28 @@ wcp() {
       echo "✗ Destination directory does not exist: $dst_dir" >&2
       return 4
     }
-    dst_file="$(readlink -f -- "$dst_dir")/$(basename -- "$dst")"
+    target="$(readlink -f -- "$dst_dir")/$(basename -- "$dst")"
   fi
 
-  [[ -e $dst_file ]] && echo "! Destination exists and will be overwritten: $dst_file"
+  # The target already includes the source basename for directory destinations.
+  local -a opts=(-T)
+  if [[ -d $src && ! -L $src ]]; then
+    opts+=(-r)
+    if [[ -d $target ]]; then
+      echo "! Merging into $target. Matching files may be overwritten."
+    elif [[ -e $target || -L $target ]]; then
+      echo "Cannot copy a directory onto a file: $target" >&2
+      return 4
+    fi
+  elif [[ -d $target ]]; then
+    echo "Cannot copy a file onto a directory: $target" >&2
+    return 4
+  elif [[ -e $target ]]; then
+    echo "! Destination exists and will be overwritten: $target"
+  fi
 
-  echo "$src → $dst_file"
-  _run_confirm cp -- "$src" "$dst_file"
+  echo "$src → $target"
+  _run_confirm cp "${opts[@]}" -- "$src" "$target"
 }
 
 # Sleep Windows host after X minutes from WSL

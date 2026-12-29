@@ -269,11 +269,11 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 		t.Fatalf("width=95 overflowed: %d > 95", gotW)
 	}
 
-	// 4. Full split boundary: width=96 -> tierFullSplit (shows COMMAND/STATE/VER header).
+	// 4. Full split boundary: width=96 -> tierFullSplit (shows icon-first COMMAND/VERSION header).
 	m.Update(tea.WindowSizeMsg{Width: 96, Height: 28})
 	full96 := m.View()
-	if m.tier() != tierFullSplit || !strings.Contains(full96, "COMMAND") || !strings.Contains(full96, "STATE") {
-		t.Fatalf("width=96 should render tierFullSplit with table header:\n%s", full96)
+	if m.tier() != tierFullSplit || !strings.Contains(full96, "COMMAND") || (!strings.Contains(full96, "VERSION") && !strings.Contains(full96, "VER")) {
+		t.Fatalf("width=96 should render tierFullSplit with COMMAND/VERSION header:\n%s", full96)
 	}
 	if gotW := maxLineWidth(full96); gotW > 96 {
 		t.Fatalf("width=96 overflowed: %d > 96", gotW)
@@ -856,11 +856,17 @@ func TestOnDemandLatestCheckKeyAndDisplay(t *testing.T) {
 			t.Fatalf("width=%d overflowed: got %d\n%s", w, gotW, view)
 		}
 		if !strings.Contains(view, "↑") {
-			t.Fatalf("expected ↑ indicator at width=%d:\n%s", w, view)
+			t.Fatalf("expected ↑ update indicator at width=%d:\n%s", w, view)
 		}
 	}
 	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
 	view := m.View()
+	if !strings.Contains(view, "↑ 4.4.1") {
+		t.Fatalf("expected '↑ 4.4.1' in version column at wide width:\n%s", view)
+	}
+	if !strings.Contains(view, "VERSION") {
+		t.Fatalf("expected 'VERSION' header when width allows:\n%s", view)
+	}
 	if !strings.Contains(view, "4.4.1 (update available)") {
 		t.Fatalf("expected Latest update line in detail pane:\n%s", view)
 	}

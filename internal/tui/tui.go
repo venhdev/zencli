@@ -290,6 +290,7 @@ func (m *model) refresh() {
 	for id := range m.latest {
 		if !present[id] {
 			delete(m.latest, id)
+			m.rowsVer++
 		}
 	}
 	prevGroup := m.activeGroup()
@@ -504,14 +505,38 @@ func (m *model) clearLatestForTool(name string) {
 			delete(m.latest, r.tool.ID)
 		}
 	}
+	m.rowsVer++
+}
+
+func (m *model) versionDisplayWidth(toolID, ver string) int {
+	if ver == "" {
+		ver = "-"
+	}
+	w := lipgloss.Width(ver)
+	if lr, ok := m.latest[toolID]; ok && lr.HasUpdate && lr.Latest != "" {
+		upW := 2 + lipgloss.Width(lr.Latest) // "↑ <latest>"
+		if upW > w {
+			return upW
+		}
+	}
+	return w
 }
 
 func (m *model) renderVersionCell(toolID, ver string, verW int) string {
 	if ver == "" {
 		ver = "-"
 	}
-	if lr, ok := m.latest[toolID]; ok && lr.HasUpdate && verW >= 3 {
-		return dimStyle.Render(truncate(ver, verW-2)) + warnStyle.Render(" ↑")
+	if lr, ok := m.latest[toolID]; ok && lr.HasUpdate {
+		if lr.Latest != "" {
+			upW := 2 + lipgloss.Width(lr.Latest)
+			if verW >= upW {
+				return warnStyle.Render("↑ " + lr.Latest)
+			}
+			return warnStyle.Render(truncate("↑ "+lr.Latest, verW))
+		}
+		if verW >= 3 {
+			return dimStyle.Render(truncate(ver, verW-2)) + warnStyle.Render(" ↑")
+		}
 	}
 	return dimStyle.Render(truncate(ver, verW))
 }
@@ -617,6 +642,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case latestCheckDoneMsg:
 		m.checkingUpdates = false
 		m.latest = msg.results
+		m.rowsVer++
 		updates := 0
 		errs := 0
 		for _, r := range msg.results {
@@ -1436,32 +1462,28 @@ func (m *model) resolveSplitWidths(tier layoutTier, budgetW int) (leftInner, rig
 		widthRows = m.rows
 	}
 	if tier == tierFullSplit {
-		cmdW, verW := lipgloss.Width("COMMAND"), lipgloss.Width("VER")
+		cmdW, verW := lipgloss.Width("COMMAND"), lipgloss.Width("VERSION")
 		for _, item := range widthRows {
 			if w := lipgloss.Width(item.tool.Cmd); w > cmdW {
 				cmdW = w
 			}
-			v := item.probe.Version
-			if v == "" {
-				v = "-"
-			}
-			if w := lipgloss.Width(v); w > verW {
+			if w := m.versionDisplayWidth(item.tool.ID, item.probe.Version); w > verW {
 				verW = w
 			}
 		}
 		if cmdW > 14 {
 			cmdW = 14
 		}
-		if verW > 10 {
-			verW = 10
+		if verW > 14 {
+			verW = 14
 		}
-		// 2(prefix) + cmdW + 2 + 11(state) + 2 + verW
-		leftInner = 17 + cmdW + verW
-		if leftInner < 28 {
-			leftInner = 28
+		// 2(prefix) + 1(icon) + 1(sp) + cmdW + 2 + verW
+		leftInner = 6 + cmdW + verW
+		if leftInner < 24 {
+			leftInner = 24
 		}
-		if leftInner > 40 {
-			leftInner = 40
+		if leftInner > 36 {
+			leftInner = 36
 		}
 	} else {
 		cmdW, verW := 6, 3
@@ -1849,7 +1871,6 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 
 	var lines []string
 	if tier == tierFullSplit {
-		const stateW = 11
 		cmdW := lipgloss.Width("COMMAND")
 		widthRows := m.allRows
 		if len(widthRows) == 0 {
@@ -1863,15 +1884,18 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 		if cmdW > 14 {
 			cmdW = 14
 		}
-		verW := innerW - (2 + cmdW + 2 + stateW + 2)
+		verW := innerW - (6 + cmdW)
 		if verW < 1 {
 			verW = 1
 		}
 		if headerLines == 2 {
-			hdr := fmt.Sprintf("  %s  %s  %s",
+			verHdr := "VER"
+			if verW >= 7 {
+				verHdr = "VERSION"
+			}
+			hdr := fmt.Sprintf("    %s  %s",
 				padRight("COMMAND", cmdW),
-				padRight("STATE", stateW),
-				truncate("VER", verW),
+				truncate(verHdr, verW),
 			)
 			lines = append(lines, hdrStyle.Render(truncate(hdr, innerW)))
 			lines = append(lines, dimStyle.Render(strings.Repeat("─", innerW)))
@@ -1886,11 +1910,11 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 					prefix = cursorMark + " "
 				}
 			}
-			stateCell := padRight(stateStyled(stateLabel(item.probe)), stateW)
-			line := fmt.Sprintf("%s%s  %s  %s",
+			icon := stateIconStyled(stateLabel(item.probe))
+			line := fmt.Sprintf("%s%s %s  %s",
 				prefix,
+				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				stateCell,
 				m.renderVersionCell(item.tool.ID, item.probe.Version, verW),
 			)
 			if i == m.cursor {

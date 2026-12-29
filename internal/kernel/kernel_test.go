@@ -409,3 +409,47 @@ func TestProbeVersionAndTemplateExpansion(t *testing.T) {
 		t.Fatalf("expand = %q", got)
 	}
 }
+
+func TestUpdateRemoteUsesUpdateCmd(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, ".shorebird", "bin", "shorebird")
+	touchFile(t, target)
+	var called string
+	exec := &fakeExec{run: func(name string, args ...string) (string, error) {
+		if len(args) == 1 && args[0] == "upgrade" {
+			called = name + " " + strings.Join(args, " ")
+			return "upgraded\n", nil
+		}
+		if len(args) == 1 && args[0] == "--version" {
+			return "Shorebird 1.6.162\n", nil
+		}
+		return "", nil
+	}}
+	store := manifest.New(filepath.Join(dir, ".installed.json"))
+	mgr := NewManager(&catalog.Catalog{}, store, OSEnv{Platform: "linux", Arch: "amd64", Home: dir, Exec: exec}, io.Discard)
+	tool := catalog.Tool{
+		ID:         "shorebird",
+		Cmd:        "shorebird",
+		Platform:   "linux",
+		Method:     "remote",
+		Kind:       "script",
+		Scope:      "user",
+		Target:     "~/.shorebird/bin/shorebird",
+		VersionCmd: "shorebird --version",
+		UpdateCmd:  "shorebird upgrade",
+	}
+	if err := mgr.Update(context.Background(), tool, ""); err != nil {
+		t.Fatalf("Update with update_cmd failed: %v", err)
+	}
+	if called != target+" upgrade" {
+		t.Fatalf("expected %q, got %q (calls=%v)", target+" upgrade", called, exec.calls)
+	}
+	data, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := manifest.Record(data, "shorebird")
+	if rec == nil || rec["installed_version"] != "1.6.162" {
+		t.Fatalf("expected recorded installed_version 1.6.162, got %#v", rec)
+	}
+}

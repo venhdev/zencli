@@ -618,10 +618,10 @@ func TestGroupTabsAndRealtimeSearch(t *testing.T) {
 	dir := t.TempDir()
 	catPath := filepath.Join(dir, "tools.catalog")
 	raw := catalog.Header + "\n" +
-		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core|\n" +
-		"uv|uv|linux|apt|uv|||system|" + filepath.Join(dir, "missing-uv") + "|uv --version||||runtime|\n" +
-		"claude|claude|linux|apt|claude|||system|" + filepath.Join(dir, "missing-claude") + "|claude --version|||claude-code|ai|\n" +
-		"codex|codex|linux|apt|codex|||system|" + filepath.Join(dir, "missing-codex") + "|codex --version||||ai|\n"
+		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core||\n" +
+		"uv|uv|linux|apt|uv|||system|" + filepath.Join(dir, "missing-uv") + "|uv --version||||runtime||\n" +
+		"claude|claude|linux|apt|claude|||system|" + filepath.Join(dir, "missing-claude") + "|claude --version|||claude-code|ai||\n" +
+		"codex|codex|linux|apt|codex|||system|" + filepath.Join(dir, "missing-codex") + "|codex --version||||ai||\n"
 	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +812,7 @@ func TestOnDemandLatestCheckKeyAndDisplay(t *testing.T) {
 	dir := t.TempDir()
 	catPath := filepath.Join(dir, "tools.catalog")
 	raw := catalog.Header + "\n" +
-		"fvm|fvm|linux|remote||https://fvm.app/install.sh|script|user|~/fvm/bin/fvm|fvm --version||||runtime|github:btwld/fvm\n"
+		"fvm|fvm|linux|remote||https://fvm.app/install.sh|script|user|~/fvm/bin/fvm|fvm --version||||runtime|github:btwld/fvm|\n"
 	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}

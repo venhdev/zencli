@@ -10,15 +10,17 @@ import (
 	"strings"
 )
 
-// Header is the 15-column catalog header (with optional dynamic group and upstream columns).
-const Header = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group|upstream"
+// Header is the 16-column catalog header (with optional group, upstream, and update_cmd columns).
+const Header = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group|upstream|update_cmd"
 
 const (
+	legacyHeader15      = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group|upstream"
 	legacyHeader14      = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases|group"
 	legacyHeader        = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases"
 	legacyColumnCount   = 13
 	legacyColumnCount14 = 14
-	columnCount         = 15
+	legacyColumnCount15 = 15
+	columnCount         = 16
 )
 
 // Tool is one explicit platform/method provisioning row.
@@ -38,6 +40,7 @@ type Tool struct {
 	Aliases      []string
 	Group        string
 	Upstream     string
+	UpdateCmd    string
 	Line         int
 }
 
@@ -100,6 +103,8 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			switch trimmed {
 			case Header:
 				expectedCols = columnCount
+			case legacyHeader15:
+				expectedCols = legacyColumnCount15
 			case legacyHeader14:
 				expectedCols = legacyColumnCount14
 			case legacyHeader:
@@ -128,8 +133,12 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			group = strings.ToLower(fields[13])
 		}
 		upstream := ""
-		if expectedCols == columnCount {
+		if expectedCols >= legacyColumnCount15 {
 			upstream = fields[14]
+		}
+		updateCmd := ""
+		if expectedCols == columnCount {
+			updateCmd = fields[15]
 		}
 		t := Tool{
 			ID:           fields[0],
@@ -147,6 +156,7 @@ func Parse(r io.Reader, path string) (*Catalog, error) {
 			Aliases:      aliases,
 			Group:        group,
 			Upstream:     upstream,
+			UpdateCmd:    updateCmd,
 			Line:         lineNo,
 		}
 		if err := validateTool(&t); err != nil {
@@ -227,6 +237,9 @@ func validateTool(t *Tool) error {
 		if _, err := ParseGitHubUpstream(t.Upstream); err != nil {
 			return err
 		}
+	}
+	if t.UpdateCmd != "" && t.Method != "remote" {
+		return fmt.Errorf("update_cmd is only supported for method remote")
 	}
 
 	switch t.Method {

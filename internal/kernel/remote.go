@@ -60,7 +60,20 @@ func (m *Manager) installRemote(ctx context.Context, tool catalog.Tool) error {
 }
 
 func (m *Manager) updateRemote(ctx context.Context, tool catalog.Tool) error {
-	return m.installRemote(ctx, tool)
+	line := strings.TrimSpace(tool.UpdateCmd)
+	if line == "" {
+		return m.installRemote(ctx, tool)
+	}
+	fields := strings.Fields(line)
+	exe := fields[0]
+	if path := m.resolveInstalledPath(tool); path != "" && (strings.EqualFold(exe, tool.Cmd) || strings.EqualFold(exe, tool.ID)) {
+		exe = path
+	}
+	m.printf("==> Updating %s (%s)...\n", tool.Cmd, line)
+	if err := m.runStream(ctx, exe, fields[1:]...); err != nil {
+		return err
+	}
+	return m.verifyAndRecord(ctx, tool, "user")
 }
 
 func (m *Manager) removeRemote(ctx context.Context, tool catalog.Tool) error {

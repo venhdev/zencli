@@ -56,8 +56,8 @@ func TestLoadRepositoryCatalog(t *testing.T) {
 	if fvmLin, ok := c.Match("linux", "fvm"); !ok || fvmLin.Method != "remote" || fvmLin.Target != "~/fvm/bin/fvm" || fvmLin.EffectiveGroup() != "runtime" || fvmLin.Upstream != "github:btwld/fvm" {
 		t.Fatalf("expected linux fvm remote entry in runtime with upstream, got %#v %v", fvmLin, ok)
 	}
-	if sbLin, ok := c.Match("linux", "shorebird"); !ok || sbLin.Method != "remote" || sbLin.Target != "~/.shorebird/bin/shorebird" || sbLin.EffectiveGroup() != "runtime" || sbLin.Upstream != "github:shorebirdtech/shorebird" {
-		t.Fatalf("expected linux shorebird remote entry in runtime with upstream, got %#v %v", sbLin, ok)
+	if sbLin, ok := c.Match("linux", "shorebird"); !ok || sbLin.Method != "remote" || sbLin.Target != "~/.shorebird/bin/shorebird" || sbLin.EffectiveGroup() != "runtime" || sbLin.Upstream != "github:shorebirdtech/shorebird" || sbLin.UpdateCmd != "shorebird upgrade" {
+		t.Fatalf("expected linux shorebird remote entry with update_cmd, got %#v %v", sbLin, ok)
 	}
 	if uvLin, ok := c.Match("linux", "uv"); !ok || uvLin.Upstream != "github:astral-sh/uv" {
 		t.Fatalf("expected linux uv upstream github:astral-sh/uv, got %#v %v", uvLin, ok)
@@ -65,8 +65,8 @@ func TestLoadRepositoryCatalog(t *testing.T) {
 	if fvmWin, ok := c.Match("windows", "fvm"); !ok || fvmWin.Method != "manual" || fvmWin.EffectiveGroup() != "runtime" || fvmWin.Upstream != "github:btwld/fvm" {
 		t.Fatalf("expected windows fvm manual entry in runtime with upstream, got %#v %v", fvmWin, ok)
 	}
-	if sbWin, ok := c.Match("windows", "shorebird"); !ok || sbWin.Method != "remote" || sbWin.Target != `%USERPROFILE%\.shorebird\bin\shorebird.bat` || sbWin.EffectiveGroup() != "runtime" || sbWin.Upstream != "github:shorebirdtech/shorebird" {
-		t.Fatalf("expected windows shorebird remote entry in runtime with upstream, got %#v %v", sbWin, ok)
+	if sbWin, ok := c.Match("windows", "shorebird"); !ok || sbWin.Method != "remote" || sbWin.Target != `%USERPROFILE%\.shorebird\bin\shorebird.bat` || sbWin.EffectiveGroup() != "runtime" || sbWin.Upstream != "github:shorebirdtech/shorebird" || sbWin.UpdateCmd != "shorebird upgrade" {
+		t.Fatalf("expected windows shorebird remote entry with update_cmd, got %#v %v", sbWin, ok)
 	}
 }
 
@@ -108,6 +108,7 @@ func TestParseInvalidCatalogs(t *testing.T) {
 		{"leading-hyphen-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "-ai")}},
 		{"leading-underscore-group", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "_ai")}},
 		{"invalid-upstream", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "gitlab:a/b")}},
+		{"apt-update-cmd", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "", "g upgrade")}},
 		{"upstream-traversal-owner", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:../admin")}},
 		{"upstream-traversal-repo", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:a/..")}},
 		{"upstream-dot-owner", []string{row("g", "g", "linux", "apt", "g", "", "", "system", "", "g --version", "", "", "", "core", "github:./a")}},
@@ -200,7 +201,18 @@ func TestDynamicGroupsAndLegacyHeader(t *testing.T) {
 		t.Fatalf("expected windows group [win-only], got %v", winGroups)
 	}
 
-	// 3. Legacy 14-column header stays readable and leaves Upstream empty.
+	// 3. Legacy 15-column header stays readable and leaves UpdateCmd empty.
+	legacy15 := legacyHeader15 + "\n" +
+		"uv|uv|linux|remote||https://example.com/uv.tar.gz|binary|user|~/.local/bin/uv|uv --version||||runtime|github:astral-sh/uv\n"
+	cLegacy15, err := Parse(strings.NewReader(legacy15), "legacy15.catalog")
+	if err != nil {
+		t.Fatalf("legacy 15-column catalog rejected: %v", err)
+	}
+	if cLegacy15.Tools[0].Upstream != "github:astral-sh/uv" || cLegacy15.Tools[0].UpdateCmd != "" {
+		t.Fatalf("unexpected legacy15 tool: %#v", cLegacy15.Tools[0])
+	}
+
+	// 4. Legacy 14-column header stays readable and leaves Upstream empty.
 	legacy14 := legacyHeader14 + "\n" +
 		"git|git|linux|apt|git|||system||git --version||||core\n"
 	cLegacy14, err := Parse(strings.NewReader(legacy14), "legacy14.catalog")

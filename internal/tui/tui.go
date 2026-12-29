@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/venhdev/zencli/internal/catalog"
 	"github.com/venhdev/zencli/internal/kernel"
 	"github.com/venhdev/zencli/internal/manifest"
+	"github.com/venhdev/zencli/internal/modules"
 )
 
 const (
@@ -82,6 +84,16 @@ type latestCheckDoneMsg struct {
 	results map[string]kernel.LatestResult
 }
 
+type probeItemMsg struct {
+	runID  uint64
+	result kernel.ProbeResult
+	ch     <-chan kernel.ProbeResult
+}
+
+type probeDoneMsg struct {
+	runID uint64
+}
+
 type statusKind int
 
 const (
@@ -91,54 +103,68 @@ const (
 	statusErr
 )
 
+type activePage int
+
+const (
+	pageTools activePage = iota
+	pageModules
+)
+
 type model struct {
-	opts             Options
-	manager          *kernel.Manager
-	platform         string
-	arch             string
-	width            int
-	height           int
-	allRows          []row
-	rows             []row
-	groups           []string
-	groupIdx         int
-	searchQuery      string
-	searchActive     bool
-	cursor           int
-	scrollOffset     int
-	screen           screen
-	actionCur        int
-	action           action
-	scopeCur         int
-	scope            string
-	fromScope        bool
-	statusKind       statusKind
-	statusMsg        string
-	latest           map[string]kernel.LatestResult
-	checkingUpdates  bool
-	execFn           func([]string) tea.Cmd
-	streamFn         func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
-	sudoCheckFn      func() bool
-	sudoPreflightFn  func(act action, tool string, args []string) tea.Cmd
-	logRunID         uint64
-	logAction        action
-	logTool          string
-	logBuf           logBuffer
-	logScroll        int
-	logFollow        bool
-	logRunning       bool
-	logErr           error
-	logStart         time.Time
-	logElapsed       time.Duration
-	logSpinnerIdx    int
-	logCancel        context.CancelFunc
-	rowsVer          uint64
-	cachedRowsVer    uint64
-	cachedBudgetW    int
-	cachedTier       layoutTier
-	cachedLeftInner  int
-	cachedRightInner int
-	cachedValid      bool
+	opts              Options
+	manager           *kernel.Manager
+	modMgr            *modules.Manager
+	page              activePage
+	mods              []modules.Module
+	modCursor         int
+	platform          string
+	arch              string
+	width             int
+	height            int
+	allRows           []row
+	rows              []row
+	groups            []string
+	groupIdx          int
+	searchQuery       string
+	searchActive      bool
+	cursor            int
+	scrollOffset      int
+	screen            screen
+	actionCur         int
+	action            action
+	scopeCur          int
+	scope             string
+	fromScope         bool
+	statusKind        statusKind
+	statusMsg         string
+	latest            map[string]kernel.LatestResult
+	checkingUpdates   bool
+	probingIDs        map[string]bool
+	probeRunID        uint64
+	deferInitialProbe bool
+	execFn            func([]string) tea.Cmd
+	streamFn          func(id uint64, act action, tool string, args []string) (context.CancelFunc, tea.Cmd)
+	sudoCheckFn       func() bool
+	sudoPreflightFn   func(act action, tool string, args []string) tea.Cmd
+	logRunID          uint64
+	logAction         action
+	logTool           string
+	logBuf            logBuffer
+	logScroll         int
+	logFollow         bool
+	logRunning        bool
+	logErr            error
+	logStart          time.Time
+	logElapsed        time.Duration
+	logSpinnerIdx     int
+	logCancel         context.CancelFunc
+	rowsVer           uint64
+	cachedRowsVer     uint64
+	cachedBudgetW     int
+	cachedTier        layoutTier
+	cachedLeftInner   int
+	cachedRightInner  int
+	cachedValid       bool
 }
 
 var (
@@ -198,7 +224,7 @@ func Run(opts Options) error {
 	store := manifest.New(opts.ManifestPath)
 	mgr := kernel.NewManager(cat, store, env, opts.Out)
 	mgr.LogDir = kernel.DefaultLogDir(env)
-	m := newModel(opts, mgr, env.Platform)
+	m := newModelDeferred(opts, mgr, env.Platform)
 	if opts.Exec != nil {
 		m.execFn = opts.Exec
 	}
@@ -256,6 +282,7 @@ func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
 	m := &model{
 		opts:            opts,
 		manager:         mgr,
+		modMgr:          &modules.Manager{Root: modules.DetectRoot(opts.CatalogPath), Platform: platform, IsWSL: modules.DetectWSL()},
 		platform:        platform,
 		arch:            mgr.Env.Arch,
 		logFollow:       true,
@@ -264,18 +291,96 @@ func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
 		sudoPreflightFn: opts.SudoPreflight,
 	}
 	m.refresh()
+	m.refreshModules()
 	return m
 }
 
 const perToolProbeTimeout = 5 * time.Second
 
-func (m *model) refresh() {
+func newModelDeferred(opts Options, mgr *kernel.Manager, platform string) *model {
+	m := &model{
+		opts:              opts,
+		manager:           mgr,
+		modMgr:            &modules.Manager{Root: modules.DetectRoot(opts.CatalogPath), Platform: platform, IsWSL: modules.DetectWSL()},
+		platform:          platform,
+		arch:              mgr.Env.Arch,
+		logFollow:         true,
+		probingIDs:        map[string]bool{},
+		probeRunID:        1,
+		deferInitialProbe: true,
+		streamFn:          opts.StreamExec,
+		sudoCheckFn:       opts.SudoCheck,
+		sudoPreflightFn:   opts.SudoPreflight,
+	}
+	tools := mgr.Catalog.ForPlatform(platform)
+	rows := make([]row, len(tools))
+	for i, t := range tools {
+		rows[i] = row{tool: t, probe: kernel.ProbeResult{Tool: t, Scope: t.Scope}}
+		m.probingIDs[t.ID] = true
+	}
+	m.allRows = rows
+	m.groups = append([]string{"all"}, mgr.Catalog.Groups(platform)...)
+	m.applyFilter()
+	if len(tools) > 0 {
+		m.setStatus(statusInfo, "⟳ Checking local tools...")
+	}
+	m.refreshModules()
+	return m
+}
+
+func (m *model) isToolProbing(id string) bool {
+	return m.probingIDs != nil && m.probingIDs[id]
+}
+
+func (m *model) isAnyProbing() bool {
+	return len(m.probingIDs) > 0
+}
+
+func readNextProbeCmd(runID uint64, ch <-chan kernel.ProbeResult) tea.Cmd {
+	return func() tea.Msg {
+		res, ok := <-ch
+		if !ok {
+			return probeDoneMsg{runID: runID}
+		}
+		return probeItemMsg{runID: runID, result: res, ch: ch}
+	}
+}
+
+func (m *model) startProbeCmd() tea.Cmd {
+	tools := m.manager.Catalog.ForPlatform(m.platform)
+	if len(tools) == 0 {
+		return func() tea.Msg { return probeDoneMsg{runID: m.probeRunID} }
+	}
+	runID := m.probeRunID
+	mgr := m.manager
+	ch := make(chan kernel.ProbeResult, len(tools))
+	go func() {
+		var wg sync.WaitGroup
+		for _, tool := range tools {
+			tool := tool
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), perToolProbeTimeout)
+				defer cancel()
+				ch <- mgr.Probe(ctx, tool)
+			}()
+		}
+		wg.Wait()
+		close(ch)
+	}()
+	return readNextProbeCmd(runID, ch)
+}
+
+func (m *model) applyProbeResults(results []kernel.ProbeResult) {
+	prevID := ""
+	if m.hasValidCursor() {
+		prevID = m.rows[m.cursor].tool.ID
+	}
 	prevProbes := make(map[string]kernel.ProbeResult, len(m.allRows))
 	for _, r := range m.allRows {
 		prevProbes[r.tool.ID] = r.probe
 	}
-	tools := m.manager.Catalog.ForPlatform(m.platform)
-	results := m.manager.ProbeAllWithTimeout(context.Background(), tools, perToolProbeTimeout)
 	rows := make([]row, len(results))
 	present := make(map[string]bool, len(results))
 	for i, probe := range results {
@@ -284,6 +389,7 @@ func (m *model) refresh() {
 		if m.latest != nil {
 			if prev, ok := prevProbes[probe.Tool.ID]; ok && (prev.Version != probe.Version || prev.Installed != probe.Installed) {
 				delete(m.latest, probe.Tool.ID)
+				m.rowsVer++
 			}
 		}
 	}
@@ -304,6 +410,23 @@ func (m *model) refresh() {
 		}
 	}
 	m.applyFilter()
+	if prevID != "" {
+		for i, r := range m.rows {
+			if r.tool.ID == prevID {
+				m.cursor = i
+				m.syncScrollOffset()
+				break
+			}
+		}
+	}
+}
+
+func (m *model) refresh() {
+	tools := m.manager.Catalog.ForPlatform(m.platform)
+	results := m.manager.ProbeAllWithTimeout(context.Background(), tools, perToolProbeTimeout)
+	m.probeRunID++
+	m.probingIDs = nil
+	m.applyProbeResults(results)
 }
 
 func (m *model) activeGroup() string {
@@ -581,6 +704,9 @@ func (m *model) moveListCursor(next int) {
 }
 
 func (m *model) Init() tea.Cmd {
+	if m.deferInitialProbe && m.isAnyProbing() {
+		return m.startProbeCmd()
+	}
 	return nil
 }
 
@@ -626,6 +752,51 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if firstEnabledAction(item.tool, item.probe) < 0 {
 				m.screen = screenList
 			}
+		}
+		return m, nil
+	case probeItemMsg:
+		if msg.runID != m.probeRunID {
+			return m, nil
+		}
+		prevID := ""
+		if m.hasValidCursor() {
+			prevID = m.rows[m.cursor].tool.ID
+		}
+		for i := range m.allRows {
+			if m.allRows[i].tool.ID == msg.result.Tool.ID {
+				prev := m.allRows[i].probe
+				m.allRows[i] = row{tool: msg.result.Tool, probe: msg.result}
+				if m.latest != nil && (prev.Version != msg.result.Version || prev.Installed != msg.result.Installed) {
+					delete(m.latest, msg.result.Tool.ID)
+					m.rowsVer++
+				}
+				break
+			}
+		}
+		delete(m.probingIDs, msg.result.Tool.ID)
+		m.applyFilter()
+		if prevID != "" {
+			for i, r := range m.rows {
+				if r.tool.ID == prevID {
+					m.cursor = i
+					m.syncScrollOffset()
+					break
+				}
+			}
+		}
+		if !m.isAnyProbing() && strings.HasPrefix(m.statusMsg, "◌ ") || (!m.isAnyProbing() && m.statusMsg == "⟳ Checking local tools...") {
+			m.statusKind = statusNone
+			m.statusMsg = ""
+		}
+		return m, readNextProbeCmd(msg.runID, msg.ch)
+	case probeDoneMsg:
+		if msg.runID != m.probeRunID {
+			return m, nil
+		}
+		m.probingIDs = nil
+		if m.statusMsg == "⟳ Checking local tools..." || strings.HasPrefix(m.statusMsg, "◌ ") {
+			m.statusKind = statusNone
+			m.statusMsg = ""
 		}
 		return m, nil
 	case execDoneMsg:
@@ -723,6 +894,10 @@ func (m *model) openActionsForCurrent() {
 		return
 	}
 	item := m.rows[m.cursor]
+	if m.isToolProbing(item.tool.ID) {
+		m.setStatus(statusInfo, fmt.Sprintf("◌ Still checking %s...", item.tool.Cmd))
+		return
+	}
 	idx := firstEnabledAction(item.tool, item.probe)
 	if idx < 0 {
 		if m.isMasterDetail() {
@@ -747,6 +922,9 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Quit
+	}
+	if m.page == pageModules {
+		return m.handleModuleKey(key)
 	}
 	switch m.screen {
 	case screenList:
@@ -791,13 +969,22 @@ func (m *model) handleKey(key string) (tea.Model, tea.Cmd) {
 			m.cycleGroup(-1)
 		case "/":
 			m.searchActive = true
-		case "enter", "right", "l", "2":
+		case "1":
+			m.page = pageTools
+		case "2":
+			m.page = pageModules
+			m.refreshModules()
+		case "enter", "right", "l":
 			m.openActionsForCurrent()
 		case "r":
 			m.setStatus(statusInfo, "↻ Refreshed local probes")
 			m.refresh()
 		case "c":
 			if m.checkingUpdates {
+				return m, nil
+			}
+			if m.isAnyProbing() {
+				m.setStatus(statusInfo, "◌ Waiting for local probes to finish...")
 				return m, nil
 			}
 			if len(m.allRows) == 0 {
@@ -1439,6 +1626,9 @@ func (m *model) visibleWindow(capacity int) (start, end int, badge string) {
 }
 
 func (m *model) View() string {
+	if m.page == pageModules {
+		return m.viewModules()
+	}
 	if m.isMasterDetail() {
 		return m.viewSplit()
 	}
@@ -1737,7 +1927,7 @@ func (m *model) viewSplit() string {
 
 	totalBoxW := (leftInner + 4) + (rightInner + 4)
 	lines := []string{
-		m.renderTopBar(totalBoxW),
+		m.renderPageTopBar(totalBoxW),
 		lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane),
 	}
 	if status := m.renderStatus(totalBoxW); status != "" {
@@ -1777,8 +1967,8 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 	if prefix == "" && m.screen == screenList {
 		title := strings.TrimPrefix(m.leftPaneTitle(false), "[1] ")
 		return title, focusBorderChr, titleStyle,
-			"↑/k ↓/j Move · Tab Group · / Search · c Check · Enter Actions · q Quit",
-			"↑↓ Move · Tab · / · c · ⏎ Actions · q",
+			"1/2 Page · ↑/k ↓/j Move · Tab Group · / Search · c Check · Enter Actions · q Quit",
+			"1/2 · ↑↓ · Tab · / · c · ⏎ · q",
 			"↑↓ · Tab · / · c · ⏎ · q"
 	}
 	if !m.hasValidCursor() {
@@ -1789,8 +1979,8 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 	switch m.screen {
 	case screenList:
 		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
-			"↑/k ↓/j Move · Tab Group · / Search · Enter/→ Lock · c Check · r Refresh · q Quit",
-			"↑↓ Move · Tab · / · ⏎/→ Lock · c Check · q Quit",
+			"1/2 Page · ↑/k ↓/j Move · Tab Group · / Search · Enter/→ Lock · c Check · r Refresh · q Quit",
+			"1/2 · ↑↓ · Tab · / · ⏎ · c Check · q",
 			"↑↓ · Tab · / · c · ⏎/→ · q"
 	case screenActions:
 		if prefix == "" {
@@ -1911,11 +2101,16 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 				}
 			}
 			icon := stateIconStyled(stateLabel(item.probe))
+			verCell := m.renderVersionCell(item.tool.ID, item.probe.Version, verW)
+			if m.isToolProbing(item.tool.ID) {
+				icon = dimStyle.Render("◌")
+				verCell = dimStyle.Render(truncate("...", verW))
+			}
 			line := fmt.Sprintf("%s%s %s  %s",
 				prefix,
 				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				m.renderVersionCell(item.tool.ID, item.probe.Version, verW),
+				verCell,
 			)
 			if i == m.cursor {
 				line = activeRow.Render(padRight(line, innerW))
@@ -1955,13 +2150,18 @@ func (m *model) buildSplitListLines(tier layoutTier, innerW, innerH, headerLines
 		if ver == "" {
 			ver = "-"
 		}
+		verCell := m.renderVersionCell(item.tool.ID, ver, verW)
+		if m.isToolProbing(item.tool.ID) {
+			icon = dimStyle.Render("◌")
+			verCell = dimStyle.Render(truncate("...", verW))
+		}
 		var line string
 		if verW >= 1 {
 			line = fmt.Sprintf("%s%s %s  %s",
 				prefix,
 				icon,
 				padRight(truncate(item.tool.Cmd, cmdW), cmdW),
-				m.renderVersionCell(item.tool.ID, ver, verW),
+				verCell,
 			)
 		} else {
 			availCmd := innerW - 4
@@ -2009,7 +2209,9 @@ func (m *model) buildDetailLines(item row, innerW int) []string {
 		valW = 1
 	}
 	statusCell := stateStyled(state)
-	if lipgloss.Width(statusCell) > valW {
+	if m.isToolProbing(tool.ID) {
+		statusCell = dimStyle.Render("◌ checking...")
+	} else if lipgloss.Width(statusCell) > valW {
 		statusCell = stateIconStyled(state)
 	}
 	if probe.Version != "" && innerW >= 28 {
@@ -2226,7 +2428,7 @@ func (m *model) viewSinglePane() string {
 	}
 	box := renderBox(boxTitle, badge, body, innerW, innerH, borderSt, titleSt)
 	if m.screen == screenList && m.searchActive {
-		lines := []string{m.renderTopBar(totalBoxW), box}
+		lines := []string{m.renderPageTopBar(totalBoxW), box}
 		if status := m.renderStatus(totalBoxW); status != "" {
 			lines = append(lines, status)
 		}
@@ -2238,7 +2440,7 @@ func (m *model) viewSinglePane() string {
 
 func (m *model) assembleFrame(totalBoxW int, content, fullFtr, medFtr, shortFtr string) string {
 	lines := []string{
-		m.renderTopBar(totalBoxW),
+		m.renderPageTopBar(totalBoxW),
 		content,
 	}
 	if status := m.renderStatus(totalBoxW); status != "" {

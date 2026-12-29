@@ -13,6 +13,7 @@ import (
 	"github.com/venhdev/zencli/internal/catalog"
 	"github.com/venhdev/zencli/internal/kernel"
 	"github.com/venhdev/zencli/internal/manifest"
+	"github.com/venhdev/zencli/internal/modules"
 )
 
 const catalogHeader = "id|cmd|platform|method|pkg|url|kind|scope|target|version_cmd|sha256|instructions|aliases\n"
@@ -322,13 +323,13 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 	if m.screen != screenList {
 		t.Fatalf("expected Left arrow to unlock back to [1] Tools, screen=%v", m.screen)
 	}
-	m.Update(runeKey('2'))
+	m.Update(key(tea.KeyRight))
 	if m.screen != screenActions {
-		t.Fatalf("expected '2' to lock onto [2] Actions, screen=%v", m.screen)
+		t.Fatalf("expected Right arrow to lock onto [2] Actions, screen=%v", m.screen)
 	}
-	m.Update(runeKey('1'))
+	m.Update(runeKey('h'))
 	if m.screen != screenList {
-		t.Fatalf("expected '1' to unlock back to [1] Tools, screen=%v", m.screen)
+		t.Fatalf("expected 'h' to unlock back to [1] Tools, screen=%v", m.screen)
 	}
 	m.Update(key(tea.KeyEnter))
 	if m.screen != screenActions {
@@ -338,7 +339,7 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 	if m.screen != screenList {
 		t.Fatalf("expected Esc to unlock back to [1] Tools, screen=%v", m.screen)
 	}
-	m.Update(runeKey('2'))
+	m.Update(runeKey('l'))
 	m.Update(runeKey('h'))
 	if m.screen != screenList {
 		t.Fatalf("expected 'h' to unlock back to list, screen=%v", m.screen)
@@ -916,5 +917,125 @@ func TestOnDemandLatestCheckKeyAndDisplay(t *testing.T) {
 	m.rows = nil
 	if _, cmd := m.Update(runeKey('c')); cmd != nil || m.checkingUpdates || !strings.Contains(m.statusMsg, "No tools to check") {
 		t.Fatalf("expected empty 'c' short-circuit, cmd=%v checking=%v status=%q", cmd, m.checkingUpdates, m.statusMsg)
+	}
+}
+
+func TestPageSwitchAndModulesToggle(t *testing.T) {
+	dir := t.TempDir()
+	for _, id := range []string{"ssh", "wsl", "docker"} {
+		d := filepath.Join(dir, "modules", id)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "module.sh"), []byte("# "+id+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catPath := filepath.Join(dir, "tools.catalog")
+	raw := catalog.Header + "\n" +
+		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core||\n"
+	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Load(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := kernel.NewManager(cat, manifest.New(filepath.Join(dir, "m.json")), kernel.OSEnv{Platform: "linux"}, nil)
+	m := newModel(Options{CatalogPath: catPath}, mgr, "linux")
+	m.modMgr = &modules.Manager{Root: dir, Platform: "linux", IsWSL: false, GitRun: func(args ...string) (string, error) { return "", nil }}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+
+	// Switch to [2] Modules.
+	m.Update(runeKey('2'))
+	if m.page != pageModules {
+		t.Fatalf("expected pageModules after pressing '2', got %v", m.page)
+	}
+	view := m.View()
+	if !strings.Contains(view, "[2] Modules") || !strings.Contains(view, "ssh") {
+		t.Fatalf("expected Modules page rendered:\n%s", view)
+	}
+	for _, mod := range m.mods {
+		if mod.ID == "wsl" {
+			t.Fatal("wsl must stay hidden on non-WSL host")
+		}
+	}
+
+	// Toggle first module (ssh) on and off.
+	m.Update(key(tea.KeyEnter))
+	linkPath := filepath.Join(dir, "enabled.d", "50-ssh.sh")
+	if info, err := os.Lstat(linkPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected ssh symlink created, err=%v", err)
+	}
+	m.Update(runeKey(' '))
+	if _, err := os.Lstat(linkPath); !os.IsNotExist(err) {
+		t.Fatalf("expected ssh symlink removed, err=%v", err)
+	}
+
+	// Switch back to [1] Tools.
+	m.Update(runeKey('1'))
+	if m.page != pageTools {
+		t.Fatalf("expected pageTools after pressing '1', got %v", m.page)
+	}
+}
+
+func TestDeferredInitialProbe(t *testing.T) {
+	dir := t.TempDir()
+	catPath := filepath.Join(dir, "tools.catalog")
+	raw := catalog.Header + "\n" +
+		"git|git|linux|apt|git|||system|" + filepath.Join(dir, "missing-git") + "|git --version||||core||\n" +
+		"shorebird|shorebird|linux|remote||https://shorebird.dev/install.sh|script|user|~/.shorebird/bin/shorebird|shorebird --version||||runtime|github:shorebirdtech/shorebird|shorebird upgrade\n"
+	if err := os.WriteFile(catPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Load(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := kernel.NewManager(cat, manifest.New(filepath.Join(dir, "m.json")), kernel.OSEnv{Platform: "linux"}, nil)
+	m := newModelDeferred(Options{CatalogPath: catPath}, mgr, "linux")
+	if !m.isAnyProbing() || m.Init() == nil {
+		t.Fatal("expected deferred model to start progressive probing with non-nil Init cmd")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	loadingView := m.View()
+	if !strings.Contains(loadingView, "checking 0/2") || !strings.Contains(loadingView, "◌") {
+		t.Fatalf("expected progressive loading state:\n%s", loadingView)
+	}
+
+	// Pressing Enter on a probing row must be blocked.
+	m.Update(key(tea.KeyEnter))
+	if m.screen != screenList {
+		t.Fatalf("expected Enter blocked while row is probing, screen=%v", m.screen)
+	}
+
+	// Resolve first tool (git) while shorebird stays probing.
+	ch := make(chan kernel.ProbeResult)
+	close(ch)
+	m.Update(probeItemMsg{runID: m.probeRunID, result: kernel.ProbeResult{Tool: cat.Tools[0], Installed: true, Version: "2.53.0"}, ch: ch})
+	if m.isToolProbing("git") || !m.isToolProbing("shorebird") {
+		t.Fatalf("expected git resolved and shorebird still probing: %v", m.probingIDs)
+	}
+	partialView := m.View()
+	if !strings.Contains(partialView, "2.53.0") || !strings.Contains(partialView, "checking 1/2") {
+		t.Fatalf("expected partial resolved view:\n%s", partialView)
+	}
+
+	// Already-resolved git row allows Enter -> screenActions; still-probing shorebird blocks it.
+	m.Update(key(tea.KeyEnter))
+	if m.screen != screenActions {
+		t.Fatalf("expected Enter allowed on resolved git row, screen=%v", m.screen)
+	}
+	m.Update(key(tea.KeyEsc))
+	m.Update(key(tea.KeyDown)) // shorebird
+	m.Update(key(tea.KeyEnter))
+	if m.screen != screenList {
+		t.Fatalf("expected Enter blocked on still-probing shorebird row, screen=%v", m.screen)
+	}
+
+	// Finishing stream clears remaining probing state.
+	m.Update(probeDoneMsg{runID: m.probeRunID})
+	if m.isAnyProbing() || m.statusMsg != "" {
+		t.Fatalf("expected probing cleared after probeDoneMsg, ids=%v status=%q", m.probingIDs, m.statusMsg)
 	}
 }

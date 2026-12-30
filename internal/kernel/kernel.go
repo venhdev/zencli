@@ -249,6 +249,9 @@ func (m *Manager) version(ctx context.Context, tool catalog.Tool, path string) (
 		return match[1], nil
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("version check timed out for %s", tool.Cmd)
+		}
 		return "", fmt.Errorf("version command failed for %s: %w", tool.Cmd, err)
 	}
 	return "", fmt.Errorf("unable to parse version for %s from %q", tool.Cmd, strings.TrimSpace(out))

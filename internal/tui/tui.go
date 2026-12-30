@@ -295,7 +295,7 @@ func newModel(opts Options, mgr *kernel.Manager, platform string) *model {
 	return m
 }
 
-const perToolProbeTimeout = 5 * time.Second
+const perToolProbeTimeout = 20 * time.Second
 
 func newModelDeferred(opts Options, mgr *kernel.Manager, platform string) *model {
 	m := &model{
@@ -1669,6 +1669,19 @@ func (m *model) resolveSplitWidths(tier layoutTier, budgetW int) (leftInner, rig
 		}
 		// 2(prefix) + 1(icon) + 1(sp) + cmdW + 2 + verW
 		leftInner = 6 + cmdW + verW
+		if m.hasGroupTabStrip(tier) {
+			tabW := 0
+			for i, g := range m.groups {
+				if i > 0 {
+					tabW++
+				}
+				tabW += lipgloss.Width(g)
+			}
+			tabW += 2 // active "[group]" brackets
+			if tabW > leftInner {
+				leftInner = tabW
+			}
+		}
 		if leftInner < 24 {
 			leftInner = 24
 		}
@@ -1766,7 +1779,7 @@ func (m *model) leftPaneTitle(showGroupTabs bool) string {
 	g := m.activeGroup()
 	q := strings.TrimSpace(m.searchQuery)
 	if (showGroupTabs || g == "all") && q == "" {
-		return "[1] Tools"
+		return "Tools"
 	}
 	var tags []string
 	if !showGroupTabs && g != "all" {
@@ -1776,9 +1789,9 @@ func (m *model) leftPaneTitle(showGroupTabs bool) string {
 		tags = append(tags, "/"+q)
 	}
 	if len(tags) == 0 {
-		return "[1] Tools"
+		return "Tools"
 	}
-	return "[1] Tools [" + strings.Join(tags, " ") + "]"
+	return "Tools [" + strings.Join(tags, " ") + "]"
 }
 
 func (m *model) renderGroupTabStrip(innerW int) string {
@@ -1922,7 +1935,7 @@ func (m *model) viewSplit() string {
 	} else {
 		rightBody = m.composeRightBody(usePinnedSplit, detailLines, bottomLines, cardLines, rightInner, innerH)
 	}
-	rightTitle, rightBorder, rightTitleSt, fullFtr, medFtr, shortFtr := m.screenChrome("[2]")
+	rightTitle, rightBorder, rightTitleSt, fullFtr, medFtr, shortFtr := m.screenChrome(true)
 	rightPane := renderBox(rightTitle, rightBadge, rightBody, rightInner, innerH, rightBorder, rightTitleSt)
 
 	totalBoxW := (leftInner + 4) + (rightInner + 4)
@@ -1941,60 +1954,55 @@ func (m *model) viewSplit() string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lipgloss.Style, fullFtr, medFtr, shortFtr string) {
-	p := ""
-	if prefix != "" {
-		p = prefix + " "
-	}
+func (m *model) screenChrome(split bool) (title string, borderSt, titleSt lipgloss.Style, fullFtr, medFtr, shortFtr string) {
 	if m.screen == screenLog {
 		if m.logRunning {
-			return p + "Running: " + m.logTool, focusBorderChr, titleStyle,
+			return "Running: " + m.logTool, focusBorderChr, titleStyle,
 				"↑/k ↓/j Scroll · g/G Top/End · Ctrl+C Cancel",
 				"↑↓ Scroll · g/G · Ctrl+C Cancel",
 				"↑↓ · ^C Cancel"
 		}
 		if m.logErr != nil {
-			return p + "Failed: " + m.logTool, dangerBorderChr, errStyle.Bold(true),
+			return "Failed: " + m.logTool, dangerBorderChr, errStyle.Bold(true),
 				"↑/k ↓/j Scroll · Enter/Esc Return",
 				"↑↓ Scroll · ⏎/Esc Return",
 				"⏎/Esc Return"
 		}
-		return p + "Done: " + m.logTool, okBorderChr, okStyle.Bold(true),
+		return "Done: " + m.logTool, okBorderChr, okStyle.Bold(true),
 			"↑/k ↓/j Scroll · Enter/Esc Return",
 			"↑↓ Scroll · ⏎/Esc Return",
 			"⏎/Esc Return"
 	}
-	if prefix == "" && m.screen == screenList {
-		title := strings.TrimPrefix(m.leftPaneTitle(false), "[1] ")
-		return title, focusBorderChr, titleStyle,
+	if !split && m.screen == screenList {
+		return m.leftPaneTitle(false), focusBorderChr, titleStyle,
 			"1/2 Page · ↑/k ↓/j Move · Tab Group · / Search · c Check · Enter Actions · q Quit",
 			"1/2 · ↑↓ · Tab · / · c · ⏎ · q",
 			"↑↓ · Tab · / · c · ⏎ · q"
 	}
 	if !m.hasValidCursor() {
-		return p + "Detail", dimBorderChr, inactiveHdrStyle,
+		return "Detail", dimBorderChr, inactiveHdrStyle,
 			"r Refresh · q/Esc Quit", "r Refresh · q Quit", "r · q"
 	}
 	cmd := m.currentToolName()
 	switch m.screen {
 	case screenList:
-		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
+		return "Detail: " + cmd, dimBorderChr, inactiveHdrStyle,
 			"1/2 Page · ↑/k ↓/j Move · Tab Group · / Search · Enter/→ Lock · c Check · r Refresh · q Quit",
 			"1/2 · ↑↓ · Tab · / · ⏎ · c Check · q",
 			"↑↓ · Tab · / · c · ⏎/→ · q"
 	case screenActions:
-		if prefix == "" {
+		if !split {
 			return "Detail: " + cmd, focusBorderChr, titleStyle,
 				"↑/k ↓/j Action · Enter Select · Esc/← Back",
 				"↑↓ Action · ⏎ Select · Esc/← Back",
 				"↑↓ · ⏎ · Esc"
 		}
-		return p + "Locked: " + cmd, focusBorderChr, titleStyle,
+		return "Locked: " + cmd, focusBorderChr, titleStyle,
 			"↑/k ↓/j Action · Enter Select · Esc/← Unlock",
 			"↑↓ Action · Enter Select · Esc/← Unlock",
 			"↑↓ · ⏎ Select · Esc/←"
 	case screenScope:
-		return p + "Scope: " + cmd, focusBorderChr, titleStyle,
+		return "Scope: " + cmd, focusBorderChr, titleStyle,
 			"↑/↓ Scope · Enter Confirm · Esc/← Back",
 			"↑↓ Scope · Enter · Esc/← Back",
 			"↑↓ · ⏎ · Esc"
@@ -2005,12 +2013,12 @@ func (m *model) screenChrome(prefix string) (title string, borderSt, titleSt lip
 			border = dangerBorderChr
 			tStyle = errStyle.Bold(true)
 		}
-		return p + "Confirm: " + cmd, border, tStyle,
+		return "Confirm: " + cmd, border, tStyle,
 			"Enter Execute · Esc/← Back",
 			"Enter Execute · Esc/← Back",
 			"⏎ Run · Esc"
 	default:
-		return p + "Detail: " + cmd, dimBorderChr, inactiveHdrStyle, "", "", ""
+		return "Detail: " + cmd, dimBorderChr, inactiveHdrStyle, "", "", ""
 	}
 }
 
@@ -2387,7 +2395,7 @@ func (m *model) viewSinglePane() string {
 
 	var body []string
 	var badge string
-	boxTitle, borderSt, titleSt, fullFtr, medFtr, shortFtr := m.screenChrome("")
+	boxTitle, borderSt, titleSt, fullFtr, medFtr, shortFtr := m.screenChrome(false)
 
 	var innerH int
 	switch m.screen {

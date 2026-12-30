@@ -224,9 +224,9 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 		"mtool|mtool|linux|manual||||||mtool --version||Do manual thing with detailed step-by-step instructions|\n"
 	m, _ := newTestModel(t, "linux", rows, nil)
 
-	// 1. Single-pane boundary: width=61 -> tierSingle (no "[2] Detail").
+	// 1. Single-pane boundary: width=61 -> tierSingle (no "Detail: uv" side pane).
 	m.Update(tea.WindowSizeMsg{Width: 61, Height: 24})
-	if m.tier() != tierSingle || strings.Contains(m.View(), "[2] Detail") {
+	if m.tier() != tierSingle || strings.Contains(m.View(), "Detail: uv") {
 		t.Fatalf("width=61 should render tierSingle:\n%s", m.View())
 	}
 	if gotW := maxLineWidth(m.View()); gotW > 61 {
@@ -236,7 +236,7 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 	// 2. Compact icon split boundary: width=62 -> tierCompactSplit (2-pane with icon-only left list).
 	m.Update(tea.WindowSizeMsg{Width: 62, Height: 24})
 	compact62 := m.View()
-	if m.tier() != tierCompactSplit || !strings.Contains(compact62, "[1] Tools") || !strings.Contains(compact62, "[2] Detail: uv") {
+	if m.tier() != tierCompactSplit || !strings.Contains(compact62, "Tools") || !strings.Contains(compact62, "Detail: uv") {
 		t.Fatalf("width=62 should render tierCompactSplit:\n%s", compact62)
 	}
 	if gotW := maxLineWidth(compact62); gotW > 62 {
@@ -304,12 +304,12 @@ func TestThreeTierBreakpointsBoundedWidthWrappingAndFocusKeys(t *testing.T) {
 	// 6. Navigate to broken tool and verify actual probe.Error text & l/h / 1 / 2 / Enter/Esc focus switching.
 	m.Update(key(tea.KeyDown)) // tool1
 	m.Update(key(tea.KeyDown)) // broken
-	if !strings.Contains(m.View(), "[2] Detail: broken") || !strings.Contains(m.View(), "unable to parse version") {
+	if !strings.Contains(m.View(), "Detail: broken") || !strings.Contains(m.View(), "unable to parse version") {
 		t.Fatalf("expected wrapped probe.Error text in right pane:\n%s", m.View())
 	}
 	m.Update(runeKey('l'))
-	if m.screen != screenActions || !strings.Contains(m.View(), "[2] Locked: broken") {
-		t.Fatalf("expected 'l' to lock onto [2] Locked: broken, screen=%v", m.screen)
+	if m.screen != screenActions || !strings.Contains(m.View(), "Locked: broken") {
+		t.Fatalf("expected 'l' to lock onto Locked: broken, screen=%v", m.screen)
 	}
 	m.Update(runeKey('h'))
 	if m.screen != screenList {

@@ -135,7 +135,7 @@ func (m *model) viewModules() string {
 			appendWrappedField(&body, "Summary", mod.Summary, dimStyle.Render, innerW, 2)
 		}
 		innerH := m.computeInnerHeight(len(body))
-		box := renderBox("[2] Modules", "", body, innerW, innerH, focusBorderChr, titleStyle)
+		box := renderBox("Modules", "", body, innerW, innerH, focusBorderChr, titleStyle)
 		return m.assembleModulesFrame(totalBoxW, box, fullFtr, medFtr, shortFtr)
 	}
 
@@ -155,7 +155,7 @@ func (m *model) viewModules() string {
 	if len(m.mods) > 0 {
 		badge = fmt.Sprintf("%d/%d", m.modCursor+1, len(m.mods))
 	}
-	leftPane := renderBox("[2] Modules", badge, leftBody, leftInner, innerH, focusBorderChr, titleStyle)
+	leftPane := renderBox("Modules", badge, leftBody, leftInner, innerH, focusBorderChr, titleStyle)
 	rightTitle := "Detail"
 	if len(m.mods) > 0 && m.modCursor < len(m.mods) {
 		rightTitle = "Detail: " + m.mods[m.modCursor].Name
